@@ -111,7 +111,7 @@ in
         rex_cli="${config.programs.rex-app.cliPath}"
         if [ -x "$rex_cli" ]; then
           rex_skill_rc=0
-          run "${pkgs.coreutils}/bin/timeout" 20 "$rex_cli" skill setup --agent pi --session-naming || rex_skill_rc=$?
+          run "${pkgs.coreutils}/bin/timeout" 20 "$rex_cli" skill setup --agent pi --session-naming --autostart=false || rex_skill_rc=$?
           if [ "$rex_skill_rc" -eq 124 ]; then
             echo "warning: rex skill: setup timed out after 20s" >&2
           elif [ "$rex_skill_rc" -ne 0 ]; then

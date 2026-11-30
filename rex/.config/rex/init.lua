@@ -7,10 +7,27 @@ rex.bind("ctrl+a>ctrl+a", "pane.send_key", { key = "ctrl+a" })
 rex.bind("ctrl+a>s", "pane.split", { direction = "down" })
 rex.bind("ctrl+a>v", "pane.split", { direction = "right" })
 
-rex.bind("ctrl+j", "pane.focus", { direction = "down" })
-rex.bind("ctrl+k", "pane.focus", { direction = "up" })
-rex.bind("ctrl+h", "pane.focus", { direction = "left" })
-rex.bind("ctrl+l", "pane.focus", { direction = "right" })
+-- ctrl+h/j/k/l: mirrors kitty's `--when-focus-on var:IS_NVIM` + smart-splits setup.
+local TERMINAL = "com.superlogical.terminal"
+-- True when the focused terminal's foreground program is (n)vim.
+local function is_vim(ctx)
+  local p = rex.block.call(TERMINAL, "process", {})
+  local fg = p and p.foreground
+  if not fg then return false end
+  local name = fg.name or fg.argv0 or ""
+  return name:match("n?vim$") ~= nil
+end
+local function nav(direction)
+  return function(ctx, ev)
+    if is_vim(ctx) then return false end -- key passes through to nvim (smart-splits)
+    rex.session.focus_direction{ direction = direction }
+    return true
+  end
+end
+rex.bind("ctrl+h", nav("left"))
+rex.bind("ctrl+j", nav("down"))
+rex.bind("ctrl+k", nav("up"))
+rex.bind("ctrl+l", nav("right"))
 
 -- resize
 rex.bind("ctrl+a>ctrl+h", "pane.resize", { amount = 3, direction = "left" })
@@ -37,3 +54,4 @@ rex.bind("ctrl+a>z", "pane.zoom")
 rex.bind("ctrl+a>x", "pane.close")
 rex.bind("ctrl+a>r", "client.tab.rename")
 rex.bind("ctrl+a>shift+r", "client.config.reload")
+rex.bind("ctrl+a>[", "pane.copy_mode.enter")

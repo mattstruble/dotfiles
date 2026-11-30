@@ -1,5 +1,12 @@
 vim.pack.add({ "https://github.com/mrjones2014/smart-splits.nvim" })
-require("smart-splits").setup({ at_edge = "stop" })
+-- In kitty smart-splits uses the kitty mux, so this only fires in Rex.
+require("smart-splits").setup({
+  at_edge = function(ctx)
+    if vim.env.REX_BLOCK and vim.env.REX_BIN_DIR then
+      vim.system({ vim.env.REX_BIN_DIR .. "/rex", "focus", ctx.direction })
+    end
+  end,
+})
 
 local map = vim.keymap.set
 map("n", "<C-h>", function() require("smart-splits").move_cursor_left() end, { desc = "Move to left split" })
