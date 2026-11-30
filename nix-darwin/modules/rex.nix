@@ -98,5 +98,28 @@ in
         fi
       ''
     );
+
+    # Have Rex install its own pi skill (~/.agents/skills/rex/SKILL.md, read
+    # natively by pi), then link it into the skill-router catalog. Skipped
+    # silently when Rex is not installed. Never fails activation.
+    home.activation.rexSkill = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin (
+      lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+        rex_cli="${config.programs.rex-app.cliPath}"
+        if [ -x "$rex_cli" ]; then
+          rex_skill_rc=0
+          run "${pkgs.coreutils}/bin/timeout" 20 "$rex_cli" skill setup --agent pi --session-naming || rex_skill_rc=$?
+          if [ "$rex_skill_rc" -eq 124 ]; then
+            echo "warning: rex skill: setup timed out after 20s" >&2
+          elif [ "$rex_skill_rc" -ne 0 ]; then
+            echo "warning: rex skill: setup exited $rex_skill_rc" >&2
+          fi
+          if [ -f "$HOME/.agents/skills/rex/SKILL.md" ]; then
+            { run mkdir -p "$HOME/.pi/agent/skill-profiles/all" \
+              && run ln -snf "$HOME/.agents/skills/rex" "$HOME/.pi/agent/skill-profiles/all/rex"; } \
+              || echo "warning: rex skill: linking into skill-profiles/all failed" >&2
+          fi
+        fi
+      ''
+    );
   };
 }
