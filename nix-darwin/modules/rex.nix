@@ -26,6 +26,10 @@ in
     xdg.configFile."rex/init.lua".source =
       config.lib.file.mkOutOfStoreSymlink "${home}/dotfiles/rex/.config/rex/init.lua";
 
+    # Rex writes ~/.config/rex/ssh_config (terminfo guard). ssh ignores an
+    # Include of a missing file, so this is safe without Rex.
+    programs.ssh.includes = [ "${home}/.config/rex/ssh_config" ];
+
     programs.pi-mcp.servers.superlogical = {
       url = "https://www.superlogical.com/rex/community-mcp";
       description = "Search Rex docs, the changelog, and Rex Beta Discord discussions.";
@@ -117,6 +121,26 @@ in
             { run mkdir -p "$HOME/.pi/agent/skill-profiles/all" \
               && run ln -snf "$HOME/.agents/skills/rex" "$HOME/.pi/agent/skill-profiles/all/rex"; } \
               || echo "warning: rex skill: linking into skill-profiles/all failed" >&2
+          fi
+        fi
+      ''
+    );
+
+    # Install the xterm-rex terminfo entry and the ssh guard file. Runs after
+    # linkGeneration: Rex writes the guard only once ssh would read it, i.e.
+    # once the new ~/.ssh/config with the Include is linked. --autostart=false
+    # keeps activation from starting a Rex server. Skipped silently when Rex is
+    # not installed. Never fails activation.
+    home.activation.rexTerminfo = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin (
+      lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+        rex_cli="${config.programs.rex-app.cliPath}"
+        if [ -x "$rex_cli" ]; then
+          rex_terminfo_rc=0
+          run "${pkgs.coreutils}/bin/timeout" 20 "$rex_cli" terminfo setup --autostart=false || rex_terminfo_rc=$?
+          if [ "$rex_terminfo_rc" -eq 124 ]; then
+            echo "warning: rex terminfo: setup timed out after 20s" >&2
+          elif [ "$rex_terminfo_rc" -ne 0 ]; then
+            echo "warning: rex terminfo: setup exited $rex_terminfo_rc" >&2
           fi
         fi
       ''
