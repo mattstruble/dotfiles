@@ -10,20 +10,23 @@ import preflight from "./preflight.ts";
 function stubApi() {
   const handlers: Record<string, Function[]> = {};
   const commands: Record<string, any> = {};
+  const state = { dirty: false };
   const pi: any = {
     on: (name: string, h: Function) => (handlers[name] ??= []).push(h),
     registerCommand: (name: string, def: any) => (commands[name] = def),
     exec: async (cmd: string, args: string[]) =>
       cmd === "bd" && args[0] === "show"
         ? { stdout: JSON.stringify([{ title: "Implement thing" }]), stderr: "", code: 0 }
-        : { stdout: "", stderr: "", code: 0 },
+        : cmd === "git" && state.dirty
+          ? { stdout: " M file.ts\n", stderr: "", code: 0 }
+          : { stdout: "", stderr: "", code: 0 },
   };
   const fire = async (name: string, event: any) => {
     let last: any;
     for (const h of handlers[name] ?? []) last = (await h(event, ctx)) ?? last;
     return last;
   };
-  return { pi, commands, fire };
+  return { pi, commands, fire, state };
 }
 
 const ctx = { cwd: "/tmp", hasUI: false, ui: { notify() {}, setStatus() {} } };
@@ -62,4 +65,19 @@ test("preflight injects a message when the prompt triggers", async () => {
   assert.equal(await fire("before_agent_start", { ...startEvent }), undefined);
   const r = await fire("before_agent_start", { ...startEvent, prompt: "run the workflow" });
   assertMessage(r, "preflight", /── Preflight/);
+});
+
+test("preflight skips an identical report and injects a changed one", async () => {
+  const { pi, commands, fire, state } = stubApi();
+  preflight(pi);
+  const trigger = { ...startEvent, prompt: "run the workflow" };
+  const first = await fire("before_agent_start", trigger);
+  assertMessage(first, "preflight", /── Preflight/);
+  assert.equal(await fire("before_agent_start", trigger), undefined);
+  state.dirty = true;
+  await commands.preflight.handler("", ctx); // forces a fresh run
+  const changed = await fire("before_agent_start", trigger);
+  assertMessage(changed, "preflight", /Working tree is dirty/);
+  assert.notEqual(changed.message.content, first.message.content);
+  assert.equal(await fire("before_agent_start", trigger), undefined);
 });

@@ -137,7 +137,7 @@ describe("stripping and serialisation", () => {
   });
   it("drops derived custom_message and own entries", () => {
     const es = [
-      ...["skill-router", "knowledge-base", "memory"].map((c, i) => ({ type: "custom_message", customType: c, id: `c${i}`, content: "INJECTED", timestamp: "t" })),
+      ...["skill-router", "knowledge-base", "memory", "review-dispatch", "plan-critic-gate", "preflight"].map((c, i) => ({ type: "custom_message", customType: c, id: `c${i}`, content: "INJECTED", timestamp: "t" })),
       { type: "custom", customType: "memory-ingest", data: { cursorEntryId: "x" }, id: "i" },
       { type: "custom", customType: "memory-shadow", data: {}, id: "j" },
       msg("m1", "user", [{ type: "text", text: "hello world" }]),

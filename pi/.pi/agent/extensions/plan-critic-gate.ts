@@ -11,14 +11,14 @@ export default function (pi: ExtensionAPI): void {
   let pendingCritique = false;
 
   // Inject critique directive before next agent start
-  pi.on("before_agent_start", async (event) => {
+  pi.on("before_agent_start", async (_event) => {
     if (!pendingCritique) return;
     pendingCritique = false;
 
     const directive = [
       "## PLAN CRITIC DIRECTIVE",
       "",
-      "You MUST run plan-critic via the `subagent` tool on this turn. No exceptions.",
+      "You MUST run plan-critic via the `subagent` tool for the user request immediately above this message. No exceptions.",
       "",
       "### Instructions",
       "",

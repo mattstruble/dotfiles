@@ -128,7 +128,16 @@ export function stripInjected(text: string): string {
     .replace(/<memory\b[^>]*>[\s\S]*$/i, "");
 }
 
-const DERIVED_CUSTOM_TYPES = new Set(["skill-router", "knowledge-base", "memory", "memory-ingest", "memory-shadow"]);
+const DERIVED_CUSTOM_TYPES = new Set([
+  "skill-router",
+  "knowledge-base",
+  "memory",
+  "memory-ingest",
+  "memory-shadow",
+  "review-dispatch",
+  "plan-critic-gate",
+  "preflight",
+]);
 
 export function isDerivedReadPath(path: string, home: string = homedir()): boolean {
   if (!path) return false;

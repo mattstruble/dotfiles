@@ -4,6 +4,7 @@ export default function (pi: ExtensionAPI): void {
   let cachedResult: { timestamp: number; report: string; issueCount: number } | null = null;
   let sessionCwd = "";
   let sessionCtx: any = null;
+  let lastInjectedReport: string | null = null;
   const CACHE_TTL_MS = 60_000;
 
   function isCacheValid(): boolean {
@@ -169,6 +170,10 @@ export default function (pi: ExtensionAPI): void {
       report = result.report;
     }
 
+    // The message stays in session history; skip it when identical to the last one injected.
+    if (report === lastInjectedReport) return;
+    lastInjectedReport = report;
+
     // Appended message, not a forced system prompt: changing the leading system text busts the provider prompt cache.
     return { message: { customType: "preflight", content: report, display: false } };
   });
@@ -176,5 +181,6 @@ export default function (pi: ExtensionAPI): void {
   pi.on("session_shutdown", async () => {
     cachedResult = null;
     sessionCtx = null;
+    lastInjectedReport = null;
   });
 }

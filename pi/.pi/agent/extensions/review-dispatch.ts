@@ -39,7 +39,7 @@ export default function (pi: ExtensionAPI): void {
   });
 
   // Inject review directive before next agent start
-  pi.on("before_agent_start", async (event) => {
+  pi.on("before_agent_start", async (_event) => {
     if (pendingReview.size === 0) return;
 
     const taskLines = Array.from(pendingReview.entries())
@@ -49,7 +49,7 @@ export default function (pi: ExtensionAPI): void {
     const directive = [
       "## REVIEW DISPATCH DIRECTIVE",
       "",
-      "The following tasks were just completed and need review.",
+      "The following tasks were completed in the previous turn and need review.",
       "Create review subtasks and run reviewers with the `subagent` tool:",
       taskLines,
       "",
