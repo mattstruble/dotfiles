@@ -63,8 +63,8 @@ export default function (pi: ExtensionAPI): void {
     }
     pendingReview.clear();
 
-    const base = event.systemPrompt ?? "";
-    return { systemPrompt: `${base}\n\n${directive}` };
+    // Appended message, not a forced system prompt: changing the leading system text busts the provider prompt cache.
+    return { message: { customType: "review-dispatch", content: directive, display: false } };
   });
 
   // Manual command: /review <task-id>

@@ -45,8 +45,8 @@ export default function (pi: ExtensionAPI): void {
       "- The plan-critic agent must stay read-only.",
     ].join("\n");
 
-    const base = event.systemPrompt ?? "";
-    return { systemPrompt: `${base}\n\n${directive}` };
+    // Appended message, not a forced system prompt: changing the leading system text busts the provider prompt cache.
+    return { message: { customType: "plan-critic-gate", content: directive, display: false } };
   });
 
   // Manual /critique command

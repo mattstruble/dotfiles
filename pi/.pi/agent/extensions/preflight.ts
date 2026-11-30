@@ -169,8 +169,8 @@ export default function (pi: ExtensionAPI): void {
       report = result.report;
     }
 
-    const base = event.systemPrompt ?? "";
-    return { systemPrompt: `${base}\n\n${report}` };
+    // Appended message, not a forced system prompt: changing the leading system text busts the provider prompt cache.
+    return { message: { customType: "preflight", content: report, display: false } };
   });
 
   pi.on("session_shutdown", async () => {
