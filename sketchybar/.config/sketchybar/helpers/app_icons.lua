@@ -242,6 +242,7 @@ return {
 	["提醒事项"] = ":reminders:",
 	["Rappels"] = ":reminders:",
 	["Replit"] = ":replit:",
+	["Rex"] = ":terminal:",
 	["Rider"] = ":rider:",
 	["JetBrains Rider"] = ":rider:",
 	["Rio"] = ":rio:",

@@ -107,6 +107,7 @@ Current app IDs configured:
 - Zen Browser: `app.zen-browser.zen`
 - Firefox: `org.mozilla.firefox`
 - Kitty Terminal: `net.kovidgoyal.kitty`
+- Rex: `com.superlogical.rex`
 - Outlook: `com.microsoft.Outlook`
 - Slack: `com.tinyspeck.slackmacgap`
 - Zoom: `us.zoom.xos`
