@@ -71,5 +71,32 @@ in
         fi
       ''
     );
+
+    # Upsert the bamboo theme into Workspace.customThemes (matched by id, other
+    # themes preserved) and select it as the dark theme. The theme file is read
+    # from the live checkout, not the store. Never fails activation.
+    home.activation.rexTheme = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin (
+      lib.hm.dag.entryAfter [ "writeBoundary" "setDarwinDefaults" ] ''
+        rex_theme_file="${home}/dotfiles/rex/themes/bamboo.json"
+        if [ ! -f "$rex_theme_file" ]; then
+          echo "warning: rex theme: $rex_theme_file not found; skipping" >&2
+        elif rex_theme_actions="$(${pkgs.python3}/bin/python3 ${./rex/theme-upsert.py} "$rex_theme_file" com.superlogical.rex)"; then
+          while IFS=$'\t' read -r rex_theme_kind rex_theme_value; do
+            case "$rex_theme_kind" in
+              themes)
+                run /usr/bin/defaults write com.superlogical.rex Workspace.customThemes -data "$rex_theme_value" \
+                  || echo "warning: rex theme: writing Workspace.customThemes failed" >&2
+                ;;
+              dark)
+                run /usr/bin/defaults write com.superlogical.rex Workspace.darkThemeID -string "$rex_theme_value" \
+                  || echo "warning: rex theme: writing Workspace.darkThemeID failed" >&2
+                ;;
+            esac
+          done <<< "$rex_theme_actions"
+        else
+          echo "warning: rex theme: merging $rex_theme_file failed; skipping" >&2
+        fi
+      ''
+    );
   };
 }
