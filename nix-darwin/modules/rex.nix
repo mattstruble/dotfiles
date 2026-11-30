@@ -30,5 +30,46 @@ in
       url = "https://www.superlogical.com/rex/community-mcp";
       description = "Search Rex docs, the changelog, and Rex Beta Discord discussions.";
     };
+
+    # Kitty-equivalent Rex preferences. Key names come from the Rex app
+    # internals and may change between Rex updates. HM writes them with
+    # `defaults import` of a generated plist, so dotted names stay flat keys.
+    # Workspace.darkThemeID and Workspace.customThemes are owned by theme
+    # activation; do not pin them here.
+    targets.darwin.defaults."com.superlogical.rex" = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+      "Workspace.terminalFontName" = "Iosevka Nerd Font Mono";
+      "Workspace.terminalFontPointSize" = 15.0;
+      "Workspace.terminalFontStyle" = "SemiBold";
+      "Workspace.terminalPaddingX" = 5.0;
+      "Workspace.terminalPaddingY" = 5.0;
+      "Workspace.terminalCursorStyle" = "bar";
+      "Workspace.terminalCursorBlinkUsesCustomInterval" = true;
+      "Workspace.terminalCursorBlinkIntervalMilliseconds" = 500;
+      "Workspace.cursorShadersEnabled" = true;
+      "Workspace.cursorShader" = "gradient";
+      "Workspace.terminalOptionKeyBehavior" = "actsAsAlt";
+      "Workspace.terminalCopyOnSelect" = true;
+      "Workspace.terminalUsesDisplayP3" = true;
+      "Workspace.showsActivePaneBorder" = true;
+      "Workspace.activePaneBorderColor" = "magenta";
+      "Workspace.inactivePaneFadeMode" = "both";
+      "Workspace.interfaceStyle" = "useTheme";
+      "Workspace.usesPaneGlass" = false;
+      "Workspace.paneDensity" = "comfortable";
+      "Workspace.tabStyle" = "vertical";
+      "Workspace.sidebarPosition" = "left";
+      "Workspace.playsProgramActivitySounds" = false;
+      "Workspace.showsProgramActivityNotifications" = false;
+      "rex.agents.names-sessions" = true;
+    };
+
+    # Rex may overwrite pinned settings while running. Never fails activation.
+    home.activation.warnIfRexRunning = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin (
+      lib.hm.dag.entryBefore [ "setDarwinDefaults" ] ''
+        if /usr/bin/pgrep -qx Rex; then
+          echo "warning: Rex is running; it may overwrite pinned settings until restarted" >&2
+        fi
+      ''
+    );
   };
 }
