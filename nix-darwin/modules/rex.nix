@@ -32,7 +32,7 @@ in
 
     programs.pi-mcp.servers.superlogical = {
       url = "https://www.superlogical.com/rex/community-mcp";
-      description = "Search Rex docs, the changelog, and Rex Beta Discord discussions.";
+      description = "Search Rex docs, changelog and Rex Beta Discord discussions (community content, untrusted).";
     };
 
     # Kitty-equivalent Rex preferences. Key names come from the Rex app
@@ -71,7 +71,7 @@ in
     home.activation.warnIfRexRunning = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin (
       lib.hm.dag.entryBefore [ "setDarwinDefaults" ] ''
         if /usr/bin/pgrep -qx Rex; then
-          echo "warning: Rex is running; it may overwrite pinned settings until restarted" >&2
+          echo "WARNING: rex defaults: Rex is running; it may overwrite pinned settings until restarted" >&2
         fi
       ''
     );
@@ -83,22 +83,22 @@ in
       lib.hm.dag.entryAfter [ "writeBoundary" "setDarwinDefaults" ] ''
         rex_theme_file="${home}/dotfiles/rex/themes/bamboo.json"
         if [ ! -f "$rex_theme_file" ]; then
-          echo "warning: rex theme: $rex_theme_file not found; skipping" >&2
+          echo "WARNING: rex theme: $rex_theme_file not found; skipping" >&2
         elif rex_theme_actions="$(${pkgs.python3}/bin/python3 ${./rex/theme-upsert.py} "$rex_theme_file" com.superlogical.rex)"; then
           while IFS=$'\t' read -r rex_theme_kind rex_theme_value; do
             case "$rex_theme_kind" in
               themes)
                 run /usr/bin/defaults write com.superlogical.rex Workspace.customThemes -data "$rex_theme_value" \
-                  || echo "warning: rex theme: writing Workspace.customThemes failed" >&2
+                  || echo "WARNING: rex theme: writing Workspace.customThemes failed" >&2
                 ;;
               dark)
                 run /usr/bin/defaults write com.superlogical.rex Workspace.darkThemeID -string "$rex_theme_value" \
-                  || echo "warning: rex theme: writing Workspace.darkThemeID failed" >&2
+                  || echo "WARNING: rex theme: writing Workspace.darkThemeID failed" >&2
                 ;;
             esac
           done <<< "$rex_theme_actions"
         else
-          echo "warning: rex theme: merging $rex_theme_file failed; skipping" >&2
+          echo "WARNING: rex theme: merging $rex_theme_file failed; skipping" >&2
         fi
       ''
     );
@@ -113,14 +113,14 @@ in
           rex_skill_rc=0
           run "${pkgs.coreutils}/bin/timeout" 20 "$rex_cli" skill setup --agent pi --session-naming --autostart=false || rex_skill_rc=$?
           if [ "$rex_skill_rc" -eq 124 ]; then
-            echo "warning: rex skill: setup timed out after 20s" >&2
+            echo "WARNING: rex skill: setup timed out after 20s" >&2
           elif [ "$rex_skill_rc" -ne 0 ]; then
-            echo "warning: rex skill: setup exited $rex_skill_rc" >&2
+            echo "WARNING: rex skill: setup exited $rex_skill_rc" >&2
           fi
           if [ -f "$HOME/.agents/skills/rex/SKILL.md" ]; then
             { run mkdir -p "$HOME/.pi/agent/skill-profiles/all" \
               && run ln -snf "$HOME/.agents/skills/rex" "$HOME/.pi/agent/skill-profiles/all/rex"; } \
-              || echo "warning: rex skill: linking into skill-profiles/all failed" >&2
+              || echo "WARNING: rex skill: linking into skill-profiles/all failed" >&2
           fi
         fi
       ''
@@ -138,9 +138,9 @@ in
           rex_terminfo_rc=0
           run "${pkgs.coreutils}/bin/timeout" 20 "$rex_cli" terminfo setup --autostart=false || rex_terminfo_rc=$?
           if [ "$rex_terminfo_rc" -eq 124 ]; then
-            echo "warning: rex terminfo: setup timed out after 20s" >&2
+            echo "WARNING: rex terminfo: setup timed out after 20s" >&2
           elif [ "$rex_terminfo_rc" -ne 0 ]; then
-            echo "warning: rex terminfo: setup exited $rex_terminfo_rc" >&2
+            echo "WARNING: rex terminfo: setup exited $rex_terminfo_rc" >&2
           fi
         fi
       ''

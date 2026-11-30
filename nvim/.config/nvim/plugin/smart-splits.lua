@@ -1,5 +1,5 @@
 vim.pack.add({ "https://github.com/mrjones2014/smart-splits.nvim" })
--- In kitty smart-splits uses the kitty mux, so this only fires in Rex.
+-- Outside Rex the env guard makes at_edge a no-op, same as the previous at_edge = "stop".
 require("smart-splits").setup({
   at_edge = function(ctx)
     if vim.env.REX_BLOCK and vim.env.REX_BIN_DIR then

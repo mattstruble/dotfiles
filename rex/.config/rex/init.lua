@@ -10,16 +10,17 @@ rex.bind("ctrl+a>v", "pane.split", { direction = "right" })
 -- ctrl+h/j/k/l: mirrors kitty's `--when-focus-on var:IS_NVIM` + smart-splits setup.
 local TERMINAL = "com.superlogical.terminal"
 -- True when the focused terminal's foreground program is (n)vim.
-local function is_vim(ctx)
-  local p = rex.block.call(TERMINAL, "process", {})
-  local fg = p and p.foreground
+local function is_vim()
+  local ok, p = pcall(rex.block.call, TERMINAL, "process", {})
+  if not ok or not p then return false end
+  local fg = p.foreground
   if not fg then return false end
   local name = fg.name or fg.argv0 or ""
   return name:match("n?vim$") ~= nil
 end
 local function nav(direction)
-  return function(ctx, ev)
-    if is_vim(ctx) then return false end -- key passes through to nvim (smart-splits)
+  return function()
+    if is_vim() then return false end -- key passes through to nvim (smart-splits)
     rex.session.focus_direction{ direction = direction }
     return true
   end
