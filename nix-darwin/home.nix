@@ -1044,6 +1044,17 @@ in
         ".obsidian"
       ];
 
+      # Global attributes: the orchestrator's counted-lines check skips linguist-generated
+      # files in every repo. Repo-specific paths belong in <repo>/.git/info/attributes.
+      attributes = [
+        "*.lock linguist-generated"
+        "package-lock.json linguist-generated"
+        "pnpm-lock.yaml linguist-generated"
+        "*.min.js linguist-generated"
+        "*.min.css linguist-generated"
+        "*.map linguist-generated"
+      ];
+
       signing = {
         format = "ssh";
         key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEM+saqSDNRJt5qpi6lltteSsdY7wNVz5Is2ywVFcyzv";
