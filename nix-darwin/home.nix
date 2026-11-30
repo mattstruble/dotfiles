@@ -564,6 +564,7 @@ in
     ./modules/sol-pi.nix
     ./modules/pdf-fast.nix
     ./modules/pdf-visual.nix
+    ./modules/rex.nix
     ./modules/rtk.nix
     ./modules/sketchybar-lua.nix
     ./modules/sops.nix
