@@ -110,3 +110,21 @@ packages. PyPI and Hugging Face Hub access is needed on first rebuild.
    curl -s http://127.0.0.1:8008/v1/models
    ```
 4. Restart Pi sessions so the extension picks up the new config.
+
+### decider.json
+
+`pi/.pi/agent/decider.json` (linked to `~/.pi/agent/decider.json`) configures the `decider.ts` extension, which
+registers the decider as the Pi decision model `decider/default`. Other extensions and codemode `models.classify`
+call it by that name on every host; the real model name goes only into the request body. A missing file gives the
+defaults below.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `url` | `http://127.0.0.1:8008` | Decider base URL. Plain http only for loopback hosts; the extension does not register otherwise. |
+| `path` | `/v1/systemone` | Request path. |
+| `model` | `kev-latest` | Model name sent in the request body. |
+| `apiKeyCommand` | `null` | Shell command that prints a bearer token, e.g. `example-cli token`. Cached 5 min. `null` sends no `Authorization` header. |
+| `timeoutMs` | `5000` | Total time per request. One attempt, no retries. |
+
+Only `bool` questions are supported. On failure `classify` returns a result with `stopReason` `error` (or `aborted`).
+`skill-router.ts` still reads its own `decider` block in `skill-router.json`.

@@ -23,6 +23,10 @@ let
   # - deny rules hold everywhere.
   piChildExtensions = [
     {
+      name = "decider";
+      path = "${home}/.pi/agent/extensions/decider.ts";
+    }
+    {
       name = "skill-router";
       path = "${home}/.pi/agent/extensions/skill-router.ts";
     }
@@ -296,6 +300,9 @@ in
 
         # Pi LSP server configuration
         ".pi/agent/extensions/lsp/config.json".source = mkLink "${path}/pi/.pi/agent/lsp-config.json";
+
+        # Decider bridge configuration (registers decider/default)
+        ".pi/agent/decider.json".source = mkLink "${path}/pi/.pi/agent/decider.json";
 
         # Skill router configuration (mode: inject)
         ".pi/agent/skill-router.json".source = mkLink "${path}/pi/.pi/agent/skill-router.json";
@@ -763,6 +770,7 @@ in
                 value = config.lib.file.mkOutOfStoreSymlink "${path}/pi/.pi/agent/extensions/${f}";
               })
               [
+                "decider.ts"
                 "skill-router.ts"
                 "memory.ts"
                 "skills-picker.ts"
