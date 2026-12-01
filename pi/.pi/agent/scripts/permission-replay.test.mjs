@@ -98,3 +98,10 @@ for (const [name, file] of [["unparseable", "broken.json"], ["invalid value", "t
     });
   }
 }
+
+test("loads the checked-in policy with no config issue", async () => {
+  const { createEngine } = await import("./permission-engine.mjs");
+  const config = join(dirname(SCRIPT), "../extensions/pi-permission-system/config.json");
+  const engine = await createEngine(config, { cwd: dir });
+  assert.deepEqual(engine.issues, []);
+});

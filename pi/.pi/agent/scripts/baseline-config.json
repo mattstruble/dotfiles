@@ -177,6 +177,5 @@
     },
     "write": "ask"
   },
-  "permissionReviewLog": true,
-  "yoloMode": false
+  "permissionReviewLog": true
 }

@@ -51,6 +51,7 @@ The spec and generator live in `permission-rules.mjs`.
 4. Run the tests: `node --test pi/.pi/agent/scripts/permission-rules.test.mjs`.
 5. Run the replay check:
    `node pi/.pi/agent/scripts/permission-replay.mjs pi/.pi/agent/scripts/baseline-config.json pi/.pi/agent/extensions/pi-permission-system/config.json`
+   This command also runs every fixture in `permission-fixtures.json`.
 
 Rules outside the blocks (e.g. `curl * | bash`, the aws `ask`/`deny` rules)
 remain hand-edited in config.json.

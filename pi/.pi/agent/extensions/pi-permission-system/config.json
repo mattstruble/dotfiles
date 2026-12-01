@@ -1169,7 +1169,6 @@
   },
   "permissionReviewLog": true,
   "promptTimeoutMs": 240000,
-  "yoloMode": false,
   "commandEffects": {
     "otool": {
       "effects": "read"

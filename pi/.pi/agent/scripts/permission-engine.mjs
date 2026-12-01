@@ -44,7 +44,7 @@ export async function createEngine(configPath, { cwd = process.cwd(), allowIssue
   const { DenyingAuthorizer } = await load("src/authority/denying-authorizer.ts");
   const { PURE_READER_CORE } = await load("src/access-intent/bash/command-effects.ts");
   const { WRAPPER_COMMAND_NAMES } = await load("src/access-intent/bash/wrapper-analysis.ts");
-  const { isYoloModeEnabled } = await load("src/config/extension-config.ts");
+  const { ConfigFileReader } = await load("src/config/config-file-reader.ts");
   const { computeExtensionPaths } = await load("src/config/extension-paths.ts");
   const { pathFlavorForPlatform } = await load("src/path/path-flavor.ts");
 
@@ -52,9 +52,12 @@ export async function createEngine(configPath, { cwd = process.cwd(), allowIssue
   const sessionRules = new SessionRules();
   const trace = [];
   let escalations = 0;
-  const pm = new PermissionManager({ agentDir, flavor, isYoloEnabled: () => isYoloModeEnabled(configStore.current()) });
+  // One reader shared by the policy and the extension settings, as the package's own entry point does.
+  const configFiles = new ConfigFileReader();
+  const pm = new PermissionManager({ agentDir, flavor, configFiles });
   const configStore = new ConfigStore({
     agentDir,
+    configFiles,
     policyPaths: pm,
     logger: { debug() {}, review() {}, warn() {} },
     coreCommandWords: PURE_READER_CORE,
@@ -80,7 +83,6 @@ export async function createEngine(configPath, { cwd = process.cwd(), allowIssue
   const runner = new GateRunner(
     resolver, sessionRules, escalator,
     { writeReviewLog() {}, emitDecision() {} },
-    () => isYoloModeEnabled(configStore.current()),
   );
   const pipeline = new ToolCallGatePipeline(resolver, session);
   // The package silently falls back to defaults (ask on everything) when the
