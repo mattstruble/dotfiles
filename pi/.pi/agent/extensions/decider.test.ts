@@ -228,6 +228,8 @@ describe("response", () => {
     for (const [body, status] of [
       [{ answers: {} }, 200],
       [{ answers: { q1: { noul: "x" } } }, 200],
+      [{ answers: { q1: { noul: 1.5 } } }, 200],
+      [{ answers: { q1: { noul: -0.2 } } }, 200],
       [{}, 200],
       [{ error: "boom" }, 500],
     ] as const) {
@@ -239,9 +241,10 @@ describe("response", () => {
   });
 
   it("non-bool questions are an error result", async () => {
-    const { fn } = fakeFetch({ answers: { q1: { score: 1 } } });
+    const { fn, calls } = fakeFetch({ answers: { q1: { score: 1 } } });
     const r = await classifyWith(cfg(), model, { state: "s", questions: { q1: { type: "score" } } }, undefined, { fetch: fn });
     assert.equal(r.stopReason, "error");
+    assert.equal(calls.length, 0);
   });
 });
 

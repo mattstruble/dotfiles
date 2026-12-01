@@ -163,7 +163,7 @@ export function parseResponse(data: any, questions: Questions) {
   for (const [id, q] of Object.entries(questions)) {
     if (q?.type !== "bool") throw new Error(`unsupported question type '${q?.type}' for ${id} (bool only)`);
     const p = data.answers[id]?.noul;
-    if (typeof p !== "number" || !Number.isFinite(p)) throw new Error(`invalid noul for ${id}: ${JSON.stringify(p)}`);
+    if (typeof p !== "number" || !Number.isFinite(p) || p < 0 || p > 1) throw new Error(`invalid noul for ${id}: ${JSON.stringify(p)}`);
     answers[id] = { type: "bool", probability: p };
   }
   let usage: any;
@@ -208,6 +208,9 @@ export async function classifyWith(
   };
   const callerSignal = options?.signal;
   try {
+    for (const [id, q] of Object.entries(context.questions)) {
+      if (q?.type !== "bool") throw new Error(`unsupported question type '${q?.type}' for ${id} (bool only)`);
+    }
     const signal = AbortSignal.any(callerSignal ? [callerSignal, AbortSignal.timeout(cfg.timeoutMs)] : [AbortSignal.timeout(cfg.timeoutMs)]);
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (cfg.apiKeyCommand) {
