@@ -3,6 +3,7 @@
 // States: ⏳ (working), 󰂞 (permission needed), ✓ (idle/done)
 // Integrates with @nicknisi/pi-session-name for session titles and
 // @gotgenes/pi-permission-system for permission prompt awareness.
+// Disabled inside Rex (REX_BLOCK set): Rex shows pi's native program status itself.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { basename } from "node:path";
@@ -10,6 +11,8 @@ import { basename } from "node:path";
 type State = "active" | "permission" | "idle";
 
 export default function (pi: ExtensionAPI): void {
+  if (process.env.REX_BLOCK) return;
+
   let state: State = "idle";
   let sessionName: string | undefined;
   let cwd = "";
