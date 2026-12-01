@@ -18,26 +18,15 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { join, dirname, resolve as resolvePath } from "node:path";
 import { homedir } from "node:os";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 
 // ── Config ──────────────────────────────────────────────────────────
 
-interface DeciderConfig {
-  url: string;
-  model: string;
-  timeoutMs: number;
-  threshold: number;
-  apiKeyEnv: string | null;
-  /** Shell command printing a bearer token; takes precedence over apiKeyEnv. */
-  apiKeyCommand: string | null;
-  /** Request path appended to url. */
-  path: string;
-}
-
 interface RouterConfig {
   mode: "inject" | "shadow" | "off";
-  decider: DeciderConfig;
+  /** Kev probability a rule hit needs to be injected. */
+  threshold: number;
+  /** Per-turn latency budget for the decider call; on expiry the rules fallback runs. */
+  timeoutMs: number;
   catalog: string;
   maxSkillsPerTurn: number;
   maxSkillsPerTask: number;
@@ -45,15 +34,8 @@ interface RouterConfig {
 
 const DEFAULT_CONFIG: RouterConfig = {
   mode: "inject",
-  decider: {
-    url: "http://127.0.0.1:8008",
-    model: "kev-latest",
-    timeoutMs: 1500,
-    threshold: 0.30,
-    apiKeyEnv: null,
-    apiKeyCommand: null,
-    path: "/v1/systemone",
-  },
+  threshold: 0.30,
+  timeoutMs: 1500,
   catalog: "~/.pi/agent/skill-profiles/all",
   maxSkillsPerTurn: 2,
   maxSkillsPerTask: 3,
@@ -66,34 +48,10 @@ function expandTilde(p: string): string {
 }
 
 let _configWarnFired = false;
-let _urlWarnFired = false;
-let _apiKeyWarnFired = false;
-
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
-
-/** Validate decider.url: must be http or https; plain http only for loopback. */
-function validateDeciderUrl(url: string): { ok: boolean; disable: boolean; warn?: string } {
-  let parsed: URL;
-  try { parsed = new URL(url); } catch {
-    return { ok: false, disable: true, warn: `invalid URL '${url}'` };
-  }
-  const scheme = parsed.protocol; // includes trailing colon
-  if (scheme !== "http:" && scheme !== "https:") {
-    return { ok: false, disable: true, warn: `scheme '${scheme}' not allowed (use http: or https:)` };
-  }
-  const host = parsed.hostname.replace(/^\[|\]$/g, "");
-  if (scheme === "http:" && !LOOPBACK_HOSTS.has(host)) {
-    return { ok: false, disable: true, warn: `plain http to non-loopback host '${host}' is not allowed` };
-  }
-  if (scheme === "https:" && !LOOPBACK_HOSTS.has(host)) {
-    return { ok: true, disable: false, warn: `prompt text will leave the machine (https to ${host})` };
-  }
-  return { ok: true, disable: false };
-}
 
 function loadConfig(): RouterConfig {
   const configPath = join(process.env.HOME ?? "", ".pi/agent/skill-router.json");
-  if (!existsSync(configPath)) return { ...DEFAULT_CONFIG, decider: { ...DEFAULT_CONFIG.decider } };
+  if (!existsSync(configPath)) return { ...DEFAULT_CONFIG };
   try {
     const raw = JSON.parse(readFileSync(configPath, "utf-8"));
     if (typeof raw !== "object" || raw === null) {
@@ -101,9 +59,9 @@ function loadConfig(): RouterConfig {
         _configWarnFired = true;
         console.warn("[skill-router] config is not an object; using defaults");
       }
-      return { ...DEFAULT_CONFIG, decider: { ...DEFAULT_CONFIG.decider } };
+      return { ...DEFAULT_CONFIG };
     }
-    const cfg: RouterConfig = { ...DEFAULT_CONFIG, decider: { ...DEFAULT_CONFIG.decider } };
+    const cfg: RouterConfig = { ...DEFAULT_CONFIG };
     const badFields: string[] = [];
 
     // mode
@@ -134,27 +92,18 @@ function loadConfig(): RouterConfig {
       badFields.push("catalog");
     }
 
-    // decider
-    if (typeof raw.decider === "object" && raw.decider !== null) {
-      const d = raw.decider;
-      const dc = { ...DEFAULT_CONFIG.decider };
-      if (typeof d.url === "string" && d.url.length > 0) dc.url = d.url;
-      else if (d.url !== undefined) badFields.push("decider.url");
-      if (typeof d.model === "string" && d.model.length > 0) dc.model = d.model;
-      else if (d.model !== undefined) badFields.push("decider.model");
-      if (typeof d.timeoutMs === "number" && d.timeoutMs > 0) dc.timeoutMs = d.timeoutMs;
-      else if (d.timeoutMs !== undefined) badFields.push("decider.timeoutMs");
-      if (typeof d.threshold === "number" && d.threshold >= 0 && d.threshold <= 1) dc.threshold = d.threshold;
-      else if (d.threshold !== undefined) badFields.push("decider.threshold");
-      if (d.apiKeyEnv === null || (typeof d.apiKeyEnv === "string")) dc.apiKeyEnv = d.apiKeyEnv;
-      else if (d.apiKeyEnv !== undefined) badFields.push("decider.apiKeyEnv");
-      if (d.apiKeyCommand === null || (typeof d.apiKeyCommand === "string" && d.apiKeyCommand.length > 0)) dc.apiKeyCommand = d.apiKeyCommand;
-      else if (d.apiKeyCommand !== undefined) badFields.push("decider.apiKeyCommand");
-      if (typeof d.path === "string" && d.path.startsWith("/")) dc.path = d.path;
-      else if (d.path !== undefined) badFields.push("decider.path");
-      cfg.decider = dc;
-    } else if (raw.decider !== undefined) {
-      badFields.push("decider");
+    // threshold
+    if (typeof raw.threshold === "number" && raw.threshold >= 0 && raw.threshold <= 1) {
+      cfg.threshold = raw.threshold;
+    } else if (raw.threshold !== undefined) {
+      badFields.push("threshold");
+    }
+
+    // timeoutMs
+    if (typeof raw.timeoutMs === "number" && raw.timeoutMs > 0) {
+      cfg.timeoutMs = raw.timeoutMs;
+    } else if (raw.timeoutMs !== undefined) {
+      badFields.push("timeoutMs");
     }
 
     // Report all invalid fields in one warning
@@ -163,32 +112,13 @@ function loadConfig(): RouterConfig {
       console.warn(`[skill-router] invalid config fields: ${badFields.join(", ")}; using defaults for those`);
     }
 
-    // Validate decider URL
-    const urlCheck = validateDeciderUrl(cfg.decider.url);
-    if (urlCheck.warn && !_urlWarnFired) {
-      _urlWarnFired = true;
-      console.warn(`[skill-router] decider.url: ${urlCheck.warn}`);
-    }
-    if (urlCheck.disable) {
-      cfg.decider.url = "";
-    }
-
-    // Warn if apiKeyEnv is set but the env var is empty/unset
-    if (cfg.decider.apiKeyEnv) {
-      const val = process.env[cfg.decider.apiKeyEnv];
-      if (!val && !_apiKeyWarnFired) {
-        _apiKeyWarnFired = true;
-        console.warn(`[skill-router] apiKeyEnv '${cfg.decider.apiKeyEnv}' is set but the environment variable is empty or unset`);
-      }
-    }
-
     return cfg;
   } catch {
     if (!_configWarnFired) {
       _configWarnFired = true;
       console.warn("[skill-router] invalid JSON in config; using defaults");
     }
-    return { ...DEFAULT_CONFIG, decider: { ...DEFAULT_CONFIG.decider } };
+    return { ...DEFAULT_CONFIG };
   }
 }
 
@@ -1113,46 +1043,49 @@ interface KevResult {
   probs: Record<string, number>; // skill → p
 }
 
-const execFileAsync = promisify(execFile);
-// Command tokens (e.g. `example-cli token`, valid 1 h) are reused for 5 min, so the command stays off the hot path.
-const TOKEN_TTL_MS = 5 * 60_000;
-const TOKEN_COMMAND_TIMEOUT_MS = 10_000;
-const _tokenCache = new Map<string, { token: string; expiresAt: number }>();
+/** The slice of ctx.modelRegistry that skill-router uses. */
+interface DeciderRegistry {
+  findOfType(type: "classifier", provider: string, modelId: string): unknown;
+  classify(model: any, context: any, options?: { signal?: AbortSignal }): Promise<any>;
+}
 
-/** Bearer from decider.apiKeyCommand (cached per command; failures are not cached). */
-async function commandToken(cmd: string): Promise<string> {
-  const cached = _tokenCache.get(cmd);
-  if (cached && cached.expiresAt > Date.now()) return cached.token;
-  let stdout: string;
-  try {
-    ({ stdout } = await execFileAsync("/bin/sh", ["-c", cmd], { timeout: TOKEN_COMMAND_TIMEOUT_MS }));
-  } catch (e: any) {
-    throw new Error(`apiKeyCommand failed (${e?.code ?? e?.signal ?? "error"})`);
-  }
-  const token = stdout.trim();
-  if (!token) throw new Error("apiKeyCommand printed no token");
-  _tokenCache.set(cmd, { token, expiresAt: Date.now() + TOKEN_TTL_MS });
-  return token;
+const DECIDER_PROVIDER = "decider";
+const DECIDER_MODEL_ID = "default";
+
+/** Reject when `signal` fires, so a classify that ignores the signal still cannot outlive the budget. */
+function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 /**
- * Query Kev with a pre-built state string. This is the single implementation;
- * queryKev (below) builds the state and delegates here.
+ * Query Kev with a pre-built state string, through the pi decision model
+ * decider/default (registered by the decider extension). This is the single
+ * implementation; queryKev (below) builds the state and delegates here.
+ * Throws on anything that should trigger the rules fallback.
  */
 async function queryKevWithState(
   hits: Map<string, number>,
   catalog: Map<string, CatalogEntry>,
   state: string,
   cfg: RouterConfig,
+  registry: DeciderRegistry | undefined,
 ): Promise<KevResult> {
   if (hits.size === 0) return { ok: true, probs: {} };
+
+  const model = registry?.findOfType?.("classifier", DECIDER_PROVIDER, DECIDER_MODEL_ID);
+  if (!registry || !model) throw new Error(`model ${DECIDER_PROVIDER}/${DECIDER_MODEL_ID} is not registered`);
 
   const questions: Record<string, any> = {};
   for (const [name] of hits) {
     const entry = catalog.get(name);
     const desc = entry?.description ?? "";
     questions[name] = {
-      type: "noul",
+      type: "bool",
       instructions: `Would a careful coding agent load the \`${name}\` skill before handling this request? Skill description: ${desc}`,
       criteria: {
         true: "The request's task clearly matches this skill's stated purpose",
@@ -1161,44 +1094,22 @@ async function queryKevWithState(
     };
   }
 
-  const body = { state, model: cfg.decider.model, questions };
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  const url = cfg.decider.url;
-  if (!url) throw new Error("decider URL is disabled");
-
-  if (cfg.decider.apiKeyCommand) {
-    headers["Authorization"] = `Bearer ${await commandToken(cfg.decider.apiKeyCommand)}`;
-  } else if (cfg.decider.apiKeyEnv) {
-    const key = process.env[cfg.decider.apiKeyEnv];
-    if (key) headers["Authorization"] = `Bearer ${key}`;
-  }
-
-  const resp = await fetch(`${url}${cfg.decider.path}`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(cfg.decider.timeoutMs),
-  });
-
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-
-  let data: any;
-  try {
-    data = await resp.json();
-  } catch {
-    throw new Error("non-JSON response body");
-  }
-  if (!data?.answers || typeof data.answers !== "object") {
-    throw new Error("malformed response: missing answers");
+  const signal = AbortSignal.timeout(cfg.timeoutMs);
+  const result = await raceAbort(
+    registry.classify(model, { state: state as any, questions }, { signal }),
+    signal,
+  );
+  if (result?.stopReason !== "stop") {
+    throw new Error(`decider ${result?.stopReason ?? "returned no result"}${result?.errorMessage ? `: ${result.errorMessage}` : ""}`);
   }
 
   const probs: Record<string, number> = {};
   for (const [name] of hits) {
-    const ans = data.answers[name];
-    if (ans && typeof ans.noul === "number" && Number.isFinite(ans.noul) && ans.noul >= 0 && ans.noul <= 1) {
-      probs[name] = ans.noul;
+    const p = result.answers?.[name]?.probability;
+    if (typeof p === "number" && Number.isFinite(p) && p >= 0 && p <= 1) {
+      probs[name] = p;
     } else {
-      throw new Error(`invalid noul for ${name}: ${JSON.stringify(ans?.noul)}`);
+      throw new Error(`invalid probability for ${name}: ${JSON.stringify(p)}`);
     }
   }
   return { ok: true, probs };
@@ -1210,10 +1121,11 @@ async function queryKev(
   catalog: Map<string, CatalogEntry>,
   prompt: string,
   cfg: RouterConfig,
+  registry: DeciderRegistry | undefined,
 ): Promise<KevResult> {
   const cwd = process.cwd().replace(process.env.HOME ?? "", "~");
   const state = `Working directory: ${cwd}\nUser request:\n${prompt.slice(0, 2000)}`;
-  return queryKevWithState(hits, catalog, state, cfg);
+  return queryKevWithState(hits, catalog, state, cfg, registry);
 }
 
 // ── Selection with Kev scores ───────────────────────────────────────
@@ -1260,21 +1172,22 @@ async function kevThenRules(
   state: string,
   inContext: Set<string>,
   cfg: RouterConfig,
+  registry: DeciderRegistry | undefined,
 ): Promise<KevFallbackResult> {
   try {
-    const kev = await queryKevWithState(hits, catalog, state, cfg);
+    const kev = await queryKevWithState(hits, catalog, state, cfg, registry);
     return {
       toInject: selectSkillsWithKev(
         new Set(hits.keys()), kev.probs, inContext,
-        cfg.decider.threshold, cfg.maxSkillsPerTurn,
+        cfg.threshold, cfg.maxSkillsPerTurn,
       ),
       kevStatus: "ok",
       probs: kev.probs,
     };
-  } catch {
+  } catch (e: any) {
     if (!_kevWarnFired) {
       _kevWarnFired = true;
-      console.warn("[skill-router] Kev decider unavailable; using rules-only selection");
+      console.warn(`[skill-router] Kev decider unavailable (${e?.message ?? "error"}); using rules-only selection`);
     }
     return {
       toInject: selectSkills(hits, inContext),
@@ -1388,7 +1301,7 @@ async function routeSubagentSkills(
   const results = await Promise.allSettled(
     scored.map((s) =>
       s.hits.size > 0
-        ? kevThenRules(s.hits, catalog, s.state, s.alreadyPresent, _config)
+        ? kevThenRules(s.hits, catalog, s.state, s.alreadyPresent, _config, ctx?.modelRegistry)
         : Promise.resolve({ toInject: [], kevStatus: "skipped" as const, probs: {} } as KevFallbackResult)
     ),
   );
@@ -1528,7 +1441,7 @@ export default function (pi: ExtensionAPI) {
         if (hits.size > 0) {
           const cwd = process.cwd().replace(process.env.HOME ?? "", "~");
           const state = `Working directory: ${cwd}\nUser request:\n${truncated}`;
-          const fb = await kevThenRules(hits, catalog, state, inContext, _config);
+          const fb = await kevThenRules(hits, catalog, state, inContext, _config, ctx?.modelRegistry);
           toInject = fb.toInject;
           kevStatus = fb.kevStatus;
           kevProbs = fb.probs;
@@ -1744,7 +1657,6 @@ export {
   buildRouteIndex,
   _setConfig,
   _getConfig,
-  validateDeciderUrl,
   MAX_STATE_CHARS,
   SCORE_NAMED,
   SCORE_ROUTE_PROMPT,
@@ -1753,4 +1665,4 @@ export {
   GIT_COMMIT_SKILL_MARKER,
   SKILLS_CALL_MARKER,
 };
-export type { CatalogEntry, RouterConfig, DeciderConfig, KevResult, KevFallbackResult };
+export type { CatalogEntry, RouterConfig, KevResult, KevFallbackResult };

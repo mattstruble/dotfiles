@@ -2,7 +2,7 @@
 
 Pi extension that injects the skills a turn needs instead of hoping the agent loads them. It replaces
 `skill-enforcer.ts`: the commit check, keyword triggers read from skill frontmatter, plus skill injection, a names-only skill list, and an
-optional model filter (the local [Kev decision server](../../../../README.md#kev-decision-server)).
+optional model filter: the decision model `decider/default`, served by the [Kev decision server](../../../../README.md#kev-decision-server) by default.
 
 ## What happens on each user turn
 
@@ -15,9 +15,10 @@ optional model filter (the local [Kev decision server](../../../../README.md#kev
    (typing `/skill:<name>` still works through Pi itself). Only skills in the catalog count.
 3. **The decider filters the hits.** When there are hits, the router asks the decider one yes/no question per hit
    ("Would a careful coding agent load the `<skill>` skill before handling this request?", with the skill's full
-   description). Hits with a probability of at least `decider.threshold` are kept, ordered by
+   description), through `ctx.modelRegistry.classify` on the model `decider/default` (registered by `decider.ts`). Hits with a probability of at least `threshold` are kept, ordered by
    probability, and cut to `maxSkillsPerTurn`.
-4. **Without a decider, the rules decide.** On a timeout, connection error, non-200 reply or malformed answer, the
+4. **Without a decider, the rules decide.** If `decider/default` is not registered (the `decider.ts` extension is not loaded), or the call times out
+   (`timeoutMs`), errors, or returns a missing or out-of-range probability, the
    turn uses the rule scores instead (hits scoring at least 0.5, same cap) and warns once per Pi process.
 5. **Skills already in context are skipped.** The router looks at what is in the model's context right now: its own
    earlier injections, `SKILL.md` files the agent read, and explicit `/skill` expansions. After compaction drops an
@@ -70,30 +71,27 @@ skills, and applies in subagent and workflow children because they load this ext
 `~/.pi/agent/skill-router.json`, linked by Home Manager to `pi/.pi/agent/skill-router.json` in this repo, so edits
 take effect without a rebuild. The file is read once when the extension loads: restart Pi after changing it. A
 missing file means all defaults. Invalid JSON means all defaults; an invalid field falls back to its default, and
-one warning lists every invalid field.
+one warning lists every invalid field. Unknown keys are ignored, including an old `decider` block: the decider's URL,
+path, model name and authentication now live in `~/.pi/agent/decider.json` (see
+[decider.json](../../../../README.md#deciderjson)).
 
 | Key | Type | Default | Effect |
 |-----|------|---------|--------|
 | `mode` | `"inject"`, `"shadow"`, `"off"` | `"inject"` | `inject` routes and injects. `shadow` records decisions (with `wouldInject`) but changes nothing the model sees. `off` does no routing; the commit check still runs. |
-| `decider.url` | string | `"http://127.0.0.1:8008"` | Decider base URL; requests go to `url` + `decider.path`. Plain `http://` is allowed only for `127.0.0.1`, `::1` and `localhost`; `https://` to another host is allowed with a one-time warning that prompts leave the machine. Anything else disables the decider, so routing uses the rules alone. |
-| `decider.model` | string | `"kev-latest"` | Model name sent with each request. The Kev server answers to `kev-latest` whichever checkpoint it runs. |
-| `decider.timeoutMs` | number > 0 | `1500` | Per-request timeout. On timeout that turn falls back to the rules. |
-| `decider.threshold` | number, 0 to 1 | `0.30` | Minimum probability to keep a hit. Tuned for Kev-0.8B on the replay labels (it removed a quarter of the wrong injections without losing a right one); not yet tuned for Kev-4B. |
-| `decider.apiKeyEnv` | string or `null` | `null` | Name of an environment variable holding a bearer token for a hosted decider. The token is never read from this file; the router warns once if the variable is empty. |
-| `decider.apiKeyCommand` | string or `null` | `null` | Shell command that prints a bearer token (for example `example-cli token`). Takes precedence over `apiKeyEnv`. The token is reused for 5 minutes; the command may run for up to 10 s on a cache miss, outside `timeoutMs`. If it fails or prints nothing, that turn falls back to the rules and the command is retried on the next turn. |
-| `decider.path` | string starting with `/` | `"/v1/systemone"` | Request path. A hosted verifier behind a gateway can use another route with the same request and response shape (`state`, `questions`, `answers.<name>.noul`). |
+| `threshold` | number, 0 to 1 | `0.30` | Minimum probability to keep a hit. Tuned for Kev-0.8B on the replay labels (it removed a quarter of the wrong injections without losing a right one); not yet tuned for Kev-4B. |
+| `timeoutMs` | number > 0 | `1500` | Per-turn latency budget for the decider call, passed as the abort signal. On expiry that turn falls back to the rules. Separate from `timeoutMs` in `decider.json`, which bounds one request; the shorter wins. |
 | `catalog` | string | `"~/.pi/agent/skill-profiles/all"` | Directory of `<name>/SKILL.md` skills to route over, independent of the per-directory skill profiles. `~` is expanded. |
 | `maxSkillsPerTurn` | number > 0 | `2` | Most skills injected per user turn and per subagent task (non-coding). |
 | `maxSkillsPerTask` | number > 0 | `3` | Most skills named per subagent coding task (language + software-design + Kev picks). |
 
 What leaves the Pi process: the working directory and the first 2,000 characters of each prompt and subagent task,
-sent only to `decider.url`.
+sent only to the decider that `decider.json` points at.
 
 Which Kev checkpoint answers is set per host by `services.kev-server.model` in the nix-darwin config
 (`jaredpalmer/kev-0.8b` by default, `jaredpalmer/kev-4b` on MacStruble); the router config does not change.
-On lm-mstruble, with `useHostedDecider = true`, the host config replaces this file: the decider is the hosted
+On lm-mstruble, with `useHostedDecider = true`, the host config points `decider.json` at the hosted
 `hosted-verifier` behind the AI gateway (`/v1/verify`, bearer from
-`example-cli token`, threshold 0.53). On the 149 replay labels it matched Kev-0.8B's recall with fewer wrong
+`example-cli token`) and sets `threshold` to 0.53 here. On the 149 replay labels it matched Kev-0.8B's recall with fewer wrong
 injections, and under load it held twice as many concurrent routing calls within the 1.5 s timeout. kev-server is
 turned off on that host while the toggle is on.
 
@@ -115,4 +113,5 @@ npx tsx --test pi/.pi/agent/extensions/skill-router.test.ts
 
 The frontmatter and keyword tests run the shared vectors in
 `~/.pi/agent/skill-profiles/all/skill-creator/references/routing-vectors.json` and fail if that file is missing.
-Routing tests use synthetic catalogs written to temp directories; no session text is stored in this repo.
+Routing tests use synthetic catalogs written to temp directories and a fake model registry (`findOfType`,
+`classify`) in place of the decider; no session text is stored in this repo.

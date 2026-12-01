@@ -58,7 +58,6 @@ import skillRouter, {
   bashWriteTargets,
   bashWriteAbsTargets,
   isRealGitCommit,
-  validateDeciderUrl,
   isCodingTask,
   detectLanguages,
   resolveRepoRoot,
@@ -1207,221 +1206,157 @@ describe("commit gate integration: does not block non-commit commands", () => {
   });
 });
 
-// ── Kev filter tests (ephemeral HTTP server) ────────────────────────
+// ── Kev filter tests (fake model registry) ──────────────────────────
 
-import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { join as pathJoin } from "node:path";
-import { tmpdir } from "node:os";
 
+const DECIDER_MODEL = { type: "classifier", provider: "decider", id: "default", api: "decider-system-one" };
 
-function startKevServer(
-  handler: (req: IncomingMessage, res: ServerResponse, body: string) => void,
-): Promise<{ server: Server; port: number }> {
-  return new Promise((resolve) => {
-    const server = createServer((req, res) => {
-      let body = "";
-      req.on("data", (chunk: Buffer) => { body += chunk.toString(); });
-      req.on("end", () => handler(req, res, body));
-    });
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address() as any;
-      resolve({ server, port: addr.port });
-    });
-  });
-}
-
-function makeCfg(port: number, overrides?: Partial<RouterConfig["decider"]> & { maxSkillsPerTurn?: number; mode?: RouterConfig["mode"] }): RouterConfig {
+/**
+ * Fake ctx.modelRegistry. `prob(name)` gives each question's bool probability;
+ * `classify` replaces the whole classify result (use it for errors and hangs).
+ */
+function fakeRegistry(
+  prob: (name: string) => number = () => 0.9,
+  classify?: (model: any, context: any, options: any) => any,
+) {
+  const calls: Array<{ model: any; context: any; options: any }> = [];
+  const lookups: any[][] = [];
   return {
-    mode: overrides?.mode ?? "inject",
-    decider: {
-      url: `http://127.0.0.1:${port}`,
-      model: "test-model",
-      timeoutMs: overrides?.timeoutMs ?? 2000,
-      threshold: overrides?.threshold ?? 0.30,
-      apiKeyEnv: overrides?.apiKeyEnv ?? null,
-      apiKeyCommand: overrides?.apiKeyCommand ?? null,
-      path: overrides?.path ?? "/v1/systemone",
+    calls,
+    lookups,
+    findOfType(type: string, provider: string, id: string) {
+      lookups.push([type, provider, id]);
+      return type === "classifier" && provider === "decider" && id === "default" ? DECIDER_MODEL : undefined;
     },
-    catalog: "~/.pi/agent/skill-profiles/all",
-    maxSkillsPerTurn: overrides?.maxSkillsPerTurn ?? 2,
+    async classify(model: any, context: any, options: any) {
+      calls.push({ model, context, options });
+      if (classify) return classify(model, context, options);
+      const answers: Record<string, any> = {};
+      for (const name of Object.keys(context.questions)) answers[name] = { type: "bool", probability: prob(name) };
+      return { stopReason: "stop", answers };
+    },
   };
 }
 
+/** A registry where the decider bridge is not loaded. */
+function unregisteredRegistry() {
+  return {
+    findOfType: () => undefined,
+    classify: async () => { throw new Error("classify must not be called"); },
+  };
+}
+
+function makeCfg(overrides?: Partial<RouterConfig>): RouterConfig {
+  return {
+    mode: overrides?.mode ?? "inject",
+    threshold: overrides?.threshold ?? 0.30,
+    timeoutMs: overrides?.timeoutMs ?? 2000,
+    catalog: "~/.pi/agent/skill-profiles/all",
+    maxSkillsPerTurn: overrides?.maxSkillsPerTurn ?? 2,
+  } as RouterConfig;
+}
+
 describe("queryKev", () => {
-  it("returns probs from a successful response", async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: 0.85 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
-    try {
-      const hits = new Map([["git-commit", 0.75], ["nix", 1.0]]);
-      const catalog = loadCatalog();
-      const cfg = makeCfg(port);
-      const result = await queryKev(hits, catalog, "commit my nix changes", cfg);
-      assert.ok(result.ok);
-      assert.equal(result.probs["git-commit"], 0.85);
-      assert.equal(result.probs["nix"], 0.85);
-    } finally { server.close(); }
+  it("returns probs from the decider answers", async () => {
+    const registry = fakeRegistry(() => 0.85);
+    const hits = new Map([["git-commit", 0.75], ["nix", 1.0]]);
+    const result = await queryKev(hits, loadCatalog(), "commit my nix changes", makeCfg(), registry);
+    assert.ok(result.ok);
+    assert.equal(result.probs["git-commit"], 0.85);
+    assert.equal(result.probs["nix"], 0.85);
   });
 
-  it("throws on HTTP 500", async () => {
-    const { server, port } = await startKevServer((_req, res) => {
-      res.writeHead(500);
-      res.end("error");
-    });
-    try {
-      const hits = new Map([["git-commit", 0.75]]);
-      const catalog = loadCatalog();
-      const cfg = makeCfg(port);
-      await assert.rejects(() => queryKev(hits, catalog, "commit", cfg), /HTTP 500/);
-    } finally { server.close(); }
+  it("looks up decider/default as a classifier and classifies with that model", async () => {
+    const registry = fakeRegistry();
+    await queryKev(new Map([["git-commit", 0.75]]), loadCatalog(), "commit", makeCfg(), registry);
+    assert.deepEqual(registry.lookups, [["classifier", "decider", "default"]]);
+    assert.equal(registry.calls.length, 1);
+    assert.equal(registry.calls[0].model, DECIDER_MODEL);
   });
 
-  it("throws on malformed body (missing answers)", async () => {
-    const { server, port } = await startKevServer((_req, res) => {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ wrong: true }));
-    });
-    try {
-      const hits = new Map([["git-commit", 0.75]]);
-      const catalog = loadCatalog();
-      const cfg = makeCfg(port);
-      await assert.rejects(() => queryKev(hits, catalog, "commit", cfg), /malformed/);
-    } finally { server.close(); }
+  it("sends the state string unchanged", async () => {
+    const registry = fakeRegistry();
+    await queryKev(new Map([["git-commit", 0.75]]), loadCatalog(), "commit my nix changes", makeCfg(), registry);
+    const cwd = process.cwd().replace(process.env.HOME ?? "", "~");
+    assert.equal(registry.calls[0].context.state, `Working directory: ${cwd}\nUser request:\ncommit my nix changes`);
   });
 
-  it("throws on missing noul for a hit", async () => {
-    const { server, port } = await startKevServer((_req, res) => {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers: { "git-commit": { type: "noul" } } }));
-    });
-    try {
-      const hits = new Map([["git-commit", 0.75]]);
-      const catalog = loadCatalog();
-      const cfg = makeCfg(port);
-      await assert.rejects(() => queryKev(hits, catalog, "commit", cfg), /invalid noul/);
-    } finally { server.close(); }
+  it("truncates the prompt in the state at 2000 chars", async () => {
+    const registry = fakeRegistry();
+    await queryKev(new Map([["git-commit", 0.75]]), loadCatalog(), "x".repeat(3000), makeCfg(), registry);
+    assert.ok(registry.calls[0].context.state.endsWith("\n" + "x".repeat(2000)));
   });
 
-  it("sends bearer header when apiKeyEnv is set", async () => {
-    let authHeader: string | undefined;
-    const { server, port } = await startKevServer((req, res, body) => {
-      authHeader = req.headers["authorization"] as string;
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: 0.5 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
+  it("sends each question as type bool with the calibrated instructions and criteria", async () => {
+    const cat = loadCatalog(makeTmpCatalog({ alpha: { description: "Does alpha things." } }));
+    const registry = fakeRegistry();
+    await queryKev(new Map([["alpha", 0.75]]), cat, "state", makeCfg(), registry);
+    assert.deepEqual(registry.calls[0].context.questions, {
+      alpha: {
+        type: "bool",
+        instructions: "Would a careful coding agent load the `alpha` skill before handling this request? Skill description: Does alpha things.",
+        criteria: {
+          true: "The request's task clearly matches this skill's stated purpose",
+          false: "The skill is unrelated or only tangential to the request",
+        },
+      },
     });
-    const envKey = "__SKILL_ROUTER_TEST_KEY";
-    process.env[envKey] = "test-secret-123";
-    try {
-      const hits = new Map([["git-commit", 0.75]]);
-      const catalog = loadCatalog();
-      const cfg = makeCfg(port, { apiKeyEnv: envKey });
-      await queryKev(hits, catalog, "commit", cfg);
-      assert.equal(authHeader, "Bearer test-secret-123");
-    } finally {
-      delete process.env[envKey];
-      server.close();
-    }
   });
 
-  it("posts to decider.path", async () => {
-    let seenPath: string | undefined;
-    const { server, port } = await startKevServer((req, res) => {
-      seenPath = req.url;
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers: { "git-commit": { type: "noul", noul: 0.6 } } }));
-    });
-    try {
-      await queryKev(new Map([["git-commit", 0.75]]), loadCatalog(), "commit", makeCfg(port, { path: "/gateway/v/verify" }));
-
-      assert.equal(seenPath, "/gateway/v/verify");
-    } finally { server.close(); }
+  it("passes an abort signal that fires after timeoutMs", async () => {
+    const registry = fakeRegistry();
+    await queryKev(new Map([["git-commit", 0.75]]), loadCatalog(), "commit", makeCfg({ timeoutMs: 60 }), registry);
+    const signal: AbortSignal = registry.calls[0].options.signal;
+    assert.ok(signal instanceof AbortSignal);
+    assert.equal(signal.aborted, false);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(signal.aborted, true);
   });
 
-  it("sends a bearer from apiKeyCommand and runs the command once across requests", async () => {
-    const headers: string[] = [];
-    const { server, port } = await startKevServer((req, res) => {
-      headers.push(req.headers["authorization"] as string);
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers: { "git-commit": { type: "noul", noul: 0.6 } } }));
-    });
-    const counter = join(mkdtempSync(join(tmpdir(), "sr-token-")), "calls");
-    const cfg = makeCfg(port, { apiKeyCommand: `echo x >> '${counter}'; printf ' tok-abc\\n'` });
-    try {
-      await queryKev(new Map([["git-commit", 0.75]]), loadCatalog(), "commit", cfg);
-      await queryKev(new Map([["git-commit", 0.75]]), loadCatalog(), "commit", cfg);
-
-      assert.deepEqual(headers, ["Bearer tok-abc", "Bearer tok-abc"]);
-      assert.equal(readFileSync(counter, "utf-8").trim().split("\n").length, 1);
-    } finally { server.close(); }
-  });
-
-  it("apiKeyCommand wins over apiKeyEnv", async () => {
-    let authHeader: string | undefined;
-    const { server, port } = await startKevServer((req, res) => {
-      authHeader = req.headers["authorization"] as string;
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers: { "git-commit": { type: "noul", noul: 0.6 } } }));
-    });
-    const envKey = "__SKILL_ROUTER_TEST_KEY2";
-    process.env[envKey] = "from-env";
-    try {
-      await queryKev(new Map([["git-commit", 0.75]]), loadCatalog(), "commit",
-        makeCfg(port, { apiKeyEnv: envKey, apiKeyCommand: "echo from-command" }));
-
-      assert.equal(authHeader, "Bearer from-command");
-    } finally {
-      delete process.env[envKey];
-      server.close();
-    }
-  });
-
-  it("rejects without sending a request when apiKeyCommand fails or prints nothing", async () => {
-    let requests = 0;
-    const { server, port } = await startKevServer((_req, res) => {
-      requests++;
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers: {} }));
-    });
+  it("rejects when decider/default is not registered", async () => {
     const hits = new Map([["git-commit", 0.75]]);
-    try {
-      await assert.rejects(() => queryKev(hits, loadCatalog(), "commit", makeCfg(port, { apiKeyCommand: "exit 3" })), /apiKeyCommand/);
-      await assert.rejects(() => queryKev(hits, loadCatalog(), "commit", makeCfg(port, { apiKeyCommand: "true" })), /apiKeyCommand/);
-
-      assert.equal(requests, 0);
-    } finally { server.close(); }
+    await assert.rejects(() => queryKev(hits, loadCatalog(), "commit", makeCfg(), unregisteredRegistry()), /not registered/);
+    await assert.rejects(() => queryKev(hits, loadCatalog(), "commit", makeCfg(), undefined), /not registered/);
   });
 
-  it("times out on slow server", async () => {
-    const { server, port } = await startKevServer((_req, _res) => {
-      // Never respond — the timeout should fire first
-    });
-    try {
-      const hits = new Map([["git-commit", 0.75]]);
-      const catalog = loadCatalog();
-      const cfg = makeCfg(port, { timeoutMs: 100 });
-      await assert.rejects(() => queryKev(hits, catalog, "commit", cfg));
-    } finally { server.close(); }
+  it("rejects when stopReason is error or aborted", async () => {
+    const hits = new Map([["git-commit", 0.75]]);
+    const err = fakeRegistry(() => 0.9, () => ({ stopReason: "error", errorMessage: "decider error: HTTP 500", answers: {} }));
+    const aborted = fakeRegistry(() => 0.9, () => ({ stopReason: "aborted", answers: {} }));
+    await assert.rejects(() => queryKev(hits, loadCatalog(), "commit", makeCfg(), err), /HTTP 500/);
+    await assert.rejects(() => queryKev(hits, loadCatalog(), "commit", makeCfg(), aborted), /aborted/);
   });
 
-  it("returns empty probs when no hits", async () => {
-    const hits = new Map<string, number>();
-    const catalog = loadCatalog();
-    const cfg = makeCfg(9999); // bogus port; should not be called
-    const result = await queryKev(hits, catalog, "hello", cfg);
+  it("rejects when classify throws", async () => {
+    const registry = fakeRegistry(() => 0.9, () => { throw new Error("boom"); });
+    await assert.rejects(() => queryKev(new Map([["git-commit", 0.75]]), loadCatalog(), "commit", makeCfg(), registry), /boom/);
+  });
+
+  it("rejects on a missing answer", async () => {
+    const registry = fakeRegistry(() => 0.9, () => ({ stopReason: "stop", answers: {} }));
+    await assert.rejects(() => queryKev(new Map([["git-commit", 0.75]]), loadCatalog(), "commit", makeCfg(), registry), /invalid probability/);
+  });
+
+  it("rejects when the answer has no probability", async () => {
+    const registry = fakeRegistry(() => 0.9, () => ({ stopReason: "stop", answers: { "git-commit": { type: "bool" } } }));
+    await assert.rejects(() => queryKev(new Map([["git-commit", 0.75]]), loadCatalog(), "commit", makeCfg(), registry), /invalid probability/);
+  });
+
+  it("times out when the decider never answers", async () => {
+    const registry = fakeRegistry(() => 0.9, () => new Promise(() => {}));
+    const start = Date.now();
+    await assert.rejects(() => queryKev(new Map([["git-commit", 0.75]]), loadCatalog(), "commit", makeCfg({ timeoutMs: 100 }), registry));
+    assert.ok(Date.now() - start < 1000);
+  });
+
+  it("returns empty probs and does not call the registry when no hits", async () => {
+    const registry = fakeRegistry();
+    const result = await queryKev(new Map(), loadCatalog(), "hello", makeCfg(), registry);
     assert.ok(result.ok);
     assert.deepEqual(result.probs, {});
+    assert.equal(registry.calls.length, 0);
   });
 });
 
@@ -1463,15 +1398,7 @@ describe("selectSkillsWithKev", () => {
 
 describe("integration: inject mode with Kev", () => {
   it("inject mode keeps high-p, drops low-p, injects remaining", async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: name === "git-commit" ? 0.9 : 0.1 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
+    const registry = fakeRegistry((name) => name === "git-commit" ? 0.9 : 0.1);
 
     const handlers: Record<string, Function> = {};
     const appendedEntries: any[] = [];
@@ -1482,11 +1409,11 @@ describe("integration: inject mode with Kev", () => {
     skillRouter(mockPi as any);
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port));
+    _setConfig(makeCfg());
 
     try {
       const event = { prompt: "commit my changes and refactor the module", systemPrompt: "Base prompt" };
-      const ctx = { sessionManager: { buildContextEntries() { return []; } } };
+      const ctx = { sessionManager: { buildContextEntries() { return []; } }, modelRegistry: registry };
       const result = await handlers["before_agent_start"](event, ctx);
       const decision = appendedEntries.find(e => e.type === DECISION_ENTRY);
       assert.ok(decision, "decision entry recorded");
@@ -1495,22 +1422,13 @@ describe("integration: inject mode with Kev", () => {
       assert.ok(!decision.data.injected.includes("software-design"));
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 });
 
 describe("integration: shadow mode", () => {
   it("logs decision with wouldInject but returns nothing", async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: 0.9 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
+    const registry = fakeRegistry(() => 0.9);
 
     const handlers: Record<string, Function> = {};
     const appendedEntries: any[] = [];
@@ -1521,11 +1439,11 @@ describe("integration: shadow mode", () => {
     skillRouter(mockPi as any);
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port, { mode: "shadow" }));
+    _setConfig(makeCfg({ mode: "shadow" }));
 
     try {
       const event = { prompt: "commit my changes", systemPrompt: "Base" };
-      const ctx = { sessionManager: { buildContextEntries() { return []; } } };
+      const ctx = { sessionManager: { buildContextEntries() { return []; } }, modelRegistry: registry };
       const result = await handlers["before_agent_start"](event, ctx);
       assert.equal(result, undefined, "shadow mode returns nothing");
       const decision = appendedEntries.find(e => e.type === DECISION_ENTRY);
@@ -1535,7 +1453,6 @@ describe("integration: shadow mode", () => {
       assert.equal(decision.data.kev, "ok");
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 });
@@ -1564,10 +1481,8 @@ describe("integration: off mode", () => {
 
 describe("integration: Kev failure fallback", () => {
   it("timeout falls back to rules-only", async () => {
-    const { server, port } = await startKevServer((_req, res) => {
-      // Never respond in time
-      setTimeout(() => { res.writeHead(200); res.end("{}"); }, 5000);
-    });
+    // A decider that never answers and ignores the abort signal
+    const registry = fakeRegistry(() => 0.9, () => new Promise(() => {}));
 
     const handlers: Record<string, Function> = {};
     const appendedEntries: any[] = [];
@@ -1578,11 +1493,11 @@ describe("integration: Kev failure fallback", () => {
     skillRouter(mockPi as any);
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port, { timeoutMs: 100 }));
+    _setConfig(makeCfg({ timeoutMs: 100 }));
 
     try {
       const event = { prompt: "commit my changes", systemPrompt: "Base" };
-      const ctx = { sessionManager: { buildContextEntries() { return []; } } };
+      const ctx = { sessionManager: { buildContextEntries() { return []; } }, modelRegistry: registry };
       const result = await handlers["before_agent_start"](event, ctx);
       const decision = appendedEntries.find(e => e.type === DECISION_ENTRY);
       assert.ok(decision, "decision recorded");
@@ -1591,15 +1506,11 @@ describe("integration: Kev failure fallback", () => {
       assert.ok(decision.data.injected.includes("git-commit"), "rules-only fallback injects git-commit");
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 
-  it("HTTP 500 falls back to rules-only", async () => {
-    const { server, port } = await startKevServer((_req, res) => {
-      res.writeHead(500);
-      res.end("error");
-    });
+  it("decider error result falls back to rules-only", async () => {
+    const registry = fakeRegistry(() => 0.9, () => ({ stopReason: "error", errorMessage: "decider error: HTTP 500", answers: {} }));
 
     const handlers: Record<string, Function> = {};
     const appendedEntries: any[] = [];
@@ -1610,26 +1521,22 @@ describe("integration: Kev failure fallback", () => {
     skillRouter(mockPi as any);
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port));
+    _setConfig(makeCfg());
 
     try {
       const event = { prompt: "commit my changes", systemPrompt: "Base" };
-      const ctx = { sessionManager: { buildContextEntries() { return []; } } };
+      const ctx = { sessionManager: { buildContextEntries() { return []; } }, modelRegistry: registry };
       await handlers["before_agent_start"](event, ctx);
       const decision = appendedEntries.find(e => e.type === DECISION_ENTRY);
       assert.equal(decision.data.kev, "failed");
       assert.ok(decision.data.injected.includes("git-commit"));
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 
-  it("malformed body falls back to rules-only", async () => {
-    const { server, port } = await startKevServer((_req, res) => {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ nope: true }));
-    });
+  it("missing answers fall back to rules-only", async () => {
+    const registry = fakeRegistry(() => 0.9, () => ({ stopReason: "stop", answers: {} }));
 
     const handlers: Record<string, Function> = {};
     const appendedEntries: any[] = [];
@@ -1640,29 +1547,51 @@ describe("integration: Kev failure fallback", () => {
     skillRouter(mockPi as any);
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port));
+    _setConfig(makeCfg());
 
     try {
       const event = { prompt: "commit my changes", systemPrompt: "Base" };
-      const ctx = { sessionManager: { buildContextEntries() { return []; } } };
+      const ctx = { sessionManager: { buildContextEntries() { return []; } }, modelRegistry: registry };
       await handlers["before_agent_start"](event, ctx);
       const decision = appendedEntries.find(e => e.type === DECISION_ENTRY);
       assert.equal(decision.data.kev, "failed");
     } finally {
       _setConfig(saved);
-      server.close();
+    }
+  });
+});
+
+describe("integration: decider/default not registered", () => {
+  it("falls back to rules-only in before_agent_start", async () => {
+    const handlers: Record<string, Function> = {};
+    const appendedEntries: any[] = [];
+    const mockPi = {
+      on(event: string, handler: Function) { handlers[event] = handler; },
+      appendEntry(type: string, data: any) { appendedEntries.push({ type, data }); },
+    };
+    skillRouter(mockPi as any);
+
+    const saved = _getConfig();
+    _setConfig(makeCfg());
+    const origWarn = console.warn;
+    console.warn = () => {};
+    try {
+      const event = { prompt: "commit my changes", systemPrompt: "Base" };
+      const ctx = { sessionManager: { buildContextEntries() { return []; } }, modelRegistry: unregisteredRegistry() };
+      await handlers["before_agent_start"](event, ctx);
+      const decision = appendedEntries.find(e => e.type === DECISION_ENTRY);
+      assert.equal(decision.data.kev, "failed");
+      assert.ok(decision.data.injected.includes("git-commit"));
+    } finally {
+      console.warn = origWarn;
+      _setConfig(saved);
     }
   });
 });
 
 describe("integration: no Kev request when no rule hits", () => {
   it("does not call Kev when prompt has no matches", async () => {
-    let requestCount = 0;
-    const { server, port } = await startKevServer((_req, res) => {
-      requestCount++;
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers: {} }));
-    });
+    const registry = fakeRegistry();
 
     const handlers: Record<string, Function> = {};
     const mockPi = {
@@ -1672,146 +1601,73 @@ describe("integration: no Kev request when no rule hits", () => {
     skillRouter(mockPi as any);
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port));
+    _setConfig(makeCfg());
 
     try {
       const event = { prompt: "what is the weather today?", systemPrompt: "Base" };
-      const ctx = { sessionManager: { buildContextEntries() { return []; } } };
+      const ctx = { sessionManager: { buildContextEntries() { return []; } }, modelRegistry: registry };
       await handlers["before_agent_start"](event, ctx);
-      assert.equal(requestCount, 0, "no request to Kev when no rule hits");
+      assert.equal(registry.calls.length, 0, "no request to Kev when no rule hits");
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 });
 
-// ── URL validation ──────────────────────────────────────────────────
+// ── Invalid probability guard ───────────────────────────────────────
 
-describe("validateDeciderUrl", () => {
-  it("allows http to loopback", () => {
-    const r = validateDeciderUrl("http://127.0.0.1:8008");
-    assert.ok(r.ok);
-    assert.ok(!r.disable);
-    assert.equal(r.warn, undefined);
-  });
-
-  it("allows http to localhost", () => {
-    const r = validateDeciderUrl("http://localhost:8008");
-    assert.ok(r.ok);
-    assert.ok(!r.disable);
-  });
-
-  it("allows http to ::1", () => {
-    const r = validateDeciderUrl("http://[::1]:8008");
-    assert.ok(r.ok);
-    assert.ok(!r.disable);
-  });
-
-  it("rejects http to non-loopback", () => {
-    const r = validateDeciderUrl("http://example.com:8008/v1");
-    assert.ok(!r.ok);
-    assert.ok(r.disable);
-    assert.ok(r.warn?.includes("non-loopback"));
-  });
-
-  it("allows https to non-loopback with warning", () => {
-    const r = validateDeciderUrl("https://kev.example.com/v1");
-    assert.ok(r.ok);
-    assert.ok(!r.disable);
-    assert.ok(r.warn?.includes("leave the machine"));
-  });
-
-  it("allows https to loopback without warning", () => {
-    const r = validateDeciderUrl("https://127.0.0.1:8443");
-    assert.ok(r.ok);
-    assert.ok(!r.disable);
-    assert.equal(r.warn, undefined);
-  });
-
-  it("rejects non-http schemes", () => {
-    const r = validateDeciderUrl("ftp://127.0.0.1:8008");
-    assert.ok(!r.ok);
-    assert.ok(r.disable);
-    assert.ok(r.warn?.includes("not allowed"));
-  });
-
-  it("rejects invalid URLs", () => {
-    const r = validateDeciderUrl("not-a-url");
-    assert.ok(!r.ok);
-    assert.ok(r.disable);
-    assert.ok(r.warn?.includes("invalid URL"));
-  });
+describe("queryKev invalid probability guard", () => {
+  for (const [label, p] of [["NaN", NaN], ["> 1", 1.5], ["< 0", -0.5], ["a string", "0.9"], ["null", null]] as const) {
+    it(`rejects probability ${label}`, async () => {
+      const registry = fakeRegistry(() => p as any);
+      await assert.rejects(
+        () => queryKev(new Map([["git-commit", 0.75]]), loadCatalog(), "commit", makeCfg(), registry),
+        /invalid probability/,
+      );
+    });
+  }
 });
 
-// ── NaN noul guard ──────────────────────────────────────────────────
+describe("kevThenRules decider fallback", () => {
+  const warnings = async (fn: () => Promise<void>): Promise<string[]> => {
+    const warns: string[] = [];
+    const orig = console.warn;
+    console.warn = (...a: any[]) => { warns.push(a.join(" ")); };
+    try { await fn(); } finally { console.warn = orig; }
+    return warns;
+  };
 
-describe("queryKev NaN noul guard", () => {
-  it("rejects NaN noul and falls back to rules-only", async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: NaN };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
+  it("falls back to rules and warns at most once when decider/default is not registered", async () => {
+    const hits = new Map([["git-commit", 0.75]]);
+    const registry = unregisteredRegistry();
+    const results: any[] = [];
+    const warns = await warnings(async () => {
+      for (let i = 0; i < 3; i++) results.push(await kevThenRules(hits, loadCatalog(), "state", new Set(), makeCfg(), registry));
     });
-    try {
-      const hits = new Map([["git-commit", 0.75]]);
-      const catalog = loadCatalog();
-      const cfg = makeCfg(port);
-      await assert.rejects(() => queryKev(hits, catalog, "commit", cfg), /invalid noul/);
-    } finally { server.close(); }
+    for (const r of results) {
+      assert.equal(r.kevStatus, "failed");
+      assert.ok(r.toInject.some((s: any) => s.name === "git-commit"));
+    }
+    assert.ok(warns.length <= 1, `warned ${warns.length} times`);
   });
 
-  it("rejects noul > 1", async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: 1.5 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
-    try {
-      const hits = new Map([["git-commit", 0.75]]);
-      const catalog = loadCatalog();
-      const cfg = makeCfg(port);
-      await assert.rejects(() => queryKev(hits, catalog, "commit", cfg), /invalid noul/);
-    } finally { server.close(); }
+  it("falls back to rules within timeoutMs when the decider is unreachable", async () => {
+    const hits = new Map([["git-commit", 0.75]]);
+    const registry = fakeRegistry(() => 0.9, () => new Promise(() => {}));
+    const start = Date.now();
+    let r: any;
+    await warnings(async () => { r = await kevThenRules(hits, loadCatalog(), "state", new Set(), makeCfg({ timeoutMs: 100 }), registry); });
+    assert.equal(r.kevStatus, "failed");
+    assert.ok(r.toInject.some((s: any) => s.name === "git-commit"));
+    assert.ok(Date.now() - start < 1000);
   });
 
-  it("rejects noul < 0", async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: -0.5 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
-    try {
-      const hits = new Map([["git-commit", 0.75]]);
-      const catalog = loadCatalog();
-      const cfg = makeCfg(port);
-      await assert.rejects(() => queryKev(hits, catalog, "commit", cfg), /invalid noul/);
-    } finally { server.close(); }
-  });
-
-  it("rejects non-JSON 200 body", async () => {
-    const { server, port } = await startKevServer((_req, res) => {
-      res.writeHead(200, { "Content-Type": "text/plain" });
-      res.end("this is not json");
-    });
-    try {
-      const hits = new Map([["git-commit", 0.75]]);
-      const catalog = loadCatalog();
-      const cfg = makeCfg(port);
-      await assert.rejects(() => queryKev(hits, catalog, "commit", cfg), /non-JSON/);
-    } finally { server.close(); }
+  it("selects with decider probabilities and threshold", async () => {
+    const hits = new Map([["git-commit", 0.75], ["nix", 1.0]]);
+    const registry = fakeRegistry((name) => (name === "git-commit" ? 0.31 : 0.29));
+    const r = await kevThenRules(hits, loadCatalog(), "state", new Set(), makeCfg({ threshold: 0.30 }), registry);
+    assert.equal(r.kevStatus, "ok");
+    assert.deepEqual(r.toInject.map((s) => s.name), ["git-commit"]);
   });
 });
 
@@ -1833,32 +1689,40 @@ describe("config parsing", () => {
   it("loadConfig returns a valid config object", () => {
     const cfg = loadConfig();
     assert.ok(["inject", "shadow", "off"].includes(cfg.mode));
-    assert.ok(typeof cfg.decider.url === "string");
-    assert.ok(typeof cfg.decider.model === "string");
-    assert.ok(typeof cfg.decider.timeoutMs === "number");
-    assert.ok(typeof cfg.decider.threshold === "number");
+    assert.ok(typeof cfg.timeoutMs === "number");
+    assert.ok(typeof cfg.threshold === "number");
     assert.ok(typeof cfg.maxSkillsPerTurn === "number");
     assert.ok(typeof cfg.catalog === "string");
+    assert.ok(!("decider" in cfg));
   });
 
-  it("loadConfig reads decider.path and decider.apiKeyCommand and drops invalid values", () => {
+  it("loadConfig reads top-level threshold and timeoutMs, drops invalid values, ignores a decider block", () => {
     const savedHome = process.env.HOME;
     const home = mkdtempSync(join(tmpdir(), "sr-home-"));
     mkdirSync(join(home, ".pi/agent"), { recursive: true });
-    const load = (decider: any) => {
-      writeFileSync(join(home, ".pi/agent/skill-router.json"), JSON.stringify({ decider }));
-      return loadConfig().decider;
+    const load = (raw: any) => {
+      writeFileSync(join(home, ".pi/agent/skill-router.json"), JSON.stringify(raw));
+      return loadConfig();
     };
+    const origWarn = console.warn;
+    console.warn = () => {};
     process.env.HOME = home;
     try {
-      const set = load({ url: "https://gw.example", path: "/gateway/v/verify", apiKeyCommand: "example-cli token" });
+      const set = load({ threshold: 0.4, timeoutMs: 900 });
       const unset = load({});
-      const invalid = load({ path: "verify", apiKeyCommand: 7 });
+      const invalid = load({ threshold: 2, timeoutMs: -1 });
+      const legacy = load({
+        threshold: 0.5,
+        decider: { url: "https://gw.example", path: "/x", model: "m", apiKeyCommand: "c", apiKeyEnv: "E", timeoutMs: 5, threshold: 0.9 },
+      });
 
-      assert.deepEqual([set.path, set.apiKeyCommand], ["/gateway/v/verify", "example-cli token"]);
-      assert.deepEqual([unset.path, unset.apiKeyCommand], ["/v1/systemone", null]);
-      assert.deepEqual([invalid.path, invalid.apiKeyCommand], ["/v1/systemone", null]);
+      assert.deepEqual([set.threshold, set.timeoutMs], [0.4, 900]);
+      assert.deepEqual([unset.threshold, unset.timeoutMs], [0.30, 1500]);
+      assert.deepEqual([invalid.threshold, invalid.timeoutMs], [0.30, 1500]);
+      assert.deepEqual([legacy.threshold, legacy.timeoutMs], [0.5, 1500]);
+      assert.ok(!("decider" in legacy));
     } finally {
+      console.warn = origWarn;
       process.env.HOME = savedHome;
     }
   });
@@ -1880,18 +1744,10 @@ async function routeEach(tasks: any[], ...rest: any[]): Promise<void> {
 
 describe("subagent routing: Python design task gets python-design", () => {
   it("injects python-design (and software-design) into the skill field", async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: 0.9 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
+    const registry = fakeRegistry(() => 0.9);
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port));
+    _setConfig(makeCfg());
     const appendedEntries: any[] = [];
     const mockPi = {
       on() {},
@@ -1906,7 +1762,7 @@ describe("subagent routing: Python design task gets python-design", () => {
         { task: "Implement a Python FastAPI endpoint for user registration with pydantic models" },
       ];
 
-      await routeEach(tasks, catalog, catalogNames, catalogNameSet, mockPi as any, {});
+      await routeEach(tasks, catalog, catalogNames, catalogNameSet, mockPi as any, { modelRegistry: registry });
 
       assert.ok(Array.isArray((tasks[0] as any).skill), "skill should be set");
       assert.ok((tasks[0] as any).skill.includes("python-design"), "should have python-design");
@@ -1917,25 +1773,16 @@ describe("subagent routing: Python design task gets python-design", () => {
       assert.ok(decision.data.subagent, "subagent marker set");
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 });
 
 describe("subagent routing: existing skill values preserved", () => {
   it("merges picks after existing skill names (CSV string input)", async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: 0.9 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
+    const registry = fakeRegistry(() => 0.9);
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port));
+    _setConfig(makeCfg());
 
     try {
       const catalog = loadCatalog();
@@ -1945,13 +1792,12 @@ describe("subagent routing: existing skill values preserved", () => {
         { task: "Write python tests for the parser", skill: "my-skill, other" },
       ];
 
-      await routeEach(tasks, catalog, catalogNames, catalogNameSet, { on() {}, appendEntry() {} } as any, {});
+      await routeEach(tasks, catalog, catalogNames, catalogNameSet, { on() {}, appendEntry() {} } as any, { modelRegistry: registry });
 
       assert.deepEqual((tasks[0] as any).skill.slice(0, 2), ["my-skill", "other"], "original preserved");
       assert.ok((tasks[0] as any).skill.length > 2, "picks appended");
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 });
@@ -1980,18 +1826,10 @@ describe("subagent routing: no-hit task unchanged", () => {
 
 describe("subagent routing: multiple tasks routed independently", () => {
   it("each task scored and injected independently", async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: 0.9 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
+    const registry = fakeRegistry(() => 0.9);
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port));
+    _setConfig(makeCfg());
 
     try {
       const catalog = loadCatalog();
@@ -2003,7 +1841,7 @@ describe("subagent routing: multiple tasks routed independently", () => {
         { task: "Write a unit test for the parser module" },
       ];
 
-      await routeEach(tasks, catalog, catalogNames, catalogNameSet, { on() {}, appendEntry() {} } as any, {});
+      await routeEach(tasks, catalog, catalogNames, catalogNameSet, { on() {}, appendEntry() {} } as any, { modelRegistry: registry });
 
       // Task 0: python-design/software-design
       assert.ok((tasks[0] as any).skill?.length > 0, "task 0 injected");
@@ -2013,25 +1851,16 @@ describe("subagent routing: multiple tasks routed independently", () => {
       assert.ok((tasks[2] as any).skill?.includes("test-design"), "task 2 injected test-design");
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 });
 
 describe("subagent routing: idempotence", () => {
   it("running twice does not double-inject", async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: 0.9 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
+    const registry = fakeRegistry(() => 0.9);
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port));
+    _setConfig(makeCfg());
 
     try {
       const catalog = loadCatalog();
@@ -2042,35 +1871,26 @@ describe("subagent routing: idempotence", () => {
       ];
 
       const mockPi = { on() {}, appendEntry() {} } as any;
-      await routeEach(tasks, catalog, catalogNames, catalogNameSet, mockPi, {});
+      await routeEach(tasks, catalog, catalogNames, catalogNameSet, mockPi, { modelRegistry: registry });
       const afterFirst = JSON.stringify((tasks[0] as any).skill);
       assert.ok(afterFirst, "first pass injected");
 
       // Second pass: skills already in the skill field should be skipped
-      await routeEach(tasks, catalog, catalogNames, catalogNameSet, mockPi, {});
+      await routeEach(tasks, catalog, catalogNames, catalogNameSet, mockPi, { modelRegistry: registry });
       const afterSecond = JSON.stringify((tasks[0] as any).skill);
       assert.equal(afterFirst, afterSecond, "second pass is no-op (idempotent)");
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 });
 
 describe("subagent routing: shadow mode logs without mutating", () => {
   it("logs wouldInject but does not set skill", async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: 0.9 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
+    const registry = fakeRegistry(() => 0.9);
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port, { mode: "shadow" }));
+    _setConfig(makeCfg({ mode: "shadow" }));
     const appendedEntries: any[] = [];
     const mockPi = {
       on() {},
@@ -2085,7 +1905,7 @@ describe("subagent routing: shadow mode logs without mutating", () => {
         { task: "Implement a Python FastAPI service" },
       ];
 
-      await routeEach(tasks, catalog, catalogNames, catalogNameSet, mockPi as any, {});
+      await routeEach(tasks, catalog, catalogNames, catalogNameSet, mockPi as any, { modelRegistry: registry });
 
       assert.equal((tasks[0] as any).skill, undefined, "shadow mode does not mutate");
       const decision = appendedEntries.find(e => e.type === DECISION_ENTRY);
@@ -2095,25 +1915,16 @@ describe("subagent routing: shadow mode logs without mutating", () => {
       assert.ok(decision.data.wouldInject.length > 0, "wouldInject populated");
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 });
 
 describe("subagent routing: shadow mode with two tasks", () => {
   it("logs the same would-inject picks for both tasks", async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: 0.9 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
+    const registry = fakeRegistry(() => 0.9);
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port, { mode: "shadow" }));
+    _setConfig(makeCfg({ mode: "shadow" }));
     const appendedEntries: any[] = [];
     const mockPi = {
       on() {},
@@ -2131,7 +1942,7 @@ describe("subagent routing: shadow mode with two tasks", () => {
         ],
       };
 
-      await (routeSubagentSkills as any)(input, catalog, catalogNames, catalogNameSet, mockPi as any, {});
+      await (routeSubagentSkills as any)(input, catalog, catalogNames, catalogNameSet, mockPi as any, { modelRegistry: registry });
 
       assert.equal(input.skill, undefined, "shadow mode does not mutate");
       const decisions = appendedEntries.filter(e => e.type === DECISION_ENTRY);
@@ -2140,7 +1951,6 @@ describe("subagent routing: shadow mode with two tasks", () => {
       assert.deepEqual(decisions[1].data.wouldInject, decisions[0].data.wouldInject);
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 });
@@ -2171,13 +1981,10 @@ describe("subagent routing: off mode does nothing", () => {
 
 describe("subagent routing: Kev failure falls back to rules-only", () => {
   it("injects via rules when Kev returns 500", async () => {
-    const { server, port } = await startKevServer((_req, res) => {
-      res.writeHead(500);
-      res.end("error");
-    });
+    const registry = fakeRegistry(() => 0.9, () => ({ stopReason: "error", errorMessage: "decider error: HTTP 500", answers: {} }));
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port));
+    _setConfig(makeCfg());
     const appendedEntries: any[] = [];
 
     try {
@@ -2191,33 +1998,23 @@ describe("subagent routing: Kev failure falls back to rules-only", () => {
       await routeEach(tasks, catalog, catalogNames, catalogNameSet, {
         on() {},
         appendEntry(type: string, data: any) { appendedEntries.push({ type, data }); },
-      } as any, {});
+      } as any, { modelRegistry: registry });
 
       assert.ok((tasks[0] as any).skill?.includes("git-commit"), "rules-only fallback injects git-commit");
       const decision = appendedEntries.find(e => e.type === DECISION_ENTRY);
       assert.equal(decision.data.kev, "failed");
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 });
 
 describe("subagent routing: Kev low p drops a skill", () => {
   it("drops skill when Kev returns low probability", async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        // software-design gets high p, python-design gets low p
-        answers[name] = { type: "noul", noul: name === "software-design" ? 0.9 : 0.05 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
+    const registry = fakeRegistry((name) => name === "software-design" ? 0.9 : 0.05);
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port));
+    _setConfig(makeCfg());
 
     try {
       const catalog = loadCatalog();
@@ -2227,14 +2024,13 @@ describe("subagent routing: Kev low p drops a skill", () => {
         { task: "Implement a Python service with FastAPI" },
       ];
 
-      await routeEach(tasks, catalog, catalogNames, catalogNameSet, { on() {}, appendEntry() {} } as any, {});
+      await routeEach(tasks, catalog, catalogNames, catalogNameSet, { on() {}, appendEntry() {} } as any, { modelRegistry: registry });
 
       const sp = (tasks[0] as any).skill?.join(",") ?? "";
       assert.ok(sp.includes("software-design"), "high-p skill injected");
       assert.ok(!sp.includes("python-design"), "low-p skill dropped");
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 });
@@ -2253,7 +2049,7 @@ describe("subagent routing: throwing path leaves input untouched", () => {
     _setConfig({
       ...saved,
       mode: "inject",
-      decider: { ...saved.decider, url: "http://127.0.0.1:1", timeoutMs: 50 },
+      timeoutMs: 50,
     });
 
     try {
@@ -2307,20 +2103,10 @@ describe("subagent routing: commit gate still works alongside subagent", () => {
 
 describe("subagent routing: Kev state format", () => {
   it("sends correct state string with cwd and task text", async () => {
-    let capturedState = "";
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      capturedState = parsed.state;
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: 0.9 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
+    const registry = fakeRegistry(() => 0.9);
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port));
+    _setConfig(makeCfg());
 
     try {
       const catalog = loadCatalog();
@@ -2330,14 +2116,15 @@ describe("subagent routing: Kev state format", () => {
         { task: "Write python code" },
       ];
 
-      await routeEach(tasks, catalog, catalogNames, catalogNameSet, { on() {}, appendEntry() {} } as any, { cwd: "/Users/me/myproject" });
+      await routeEach(tasks, catalog, catalogNames, catalogNameSet, { on() {}, appendEntry() {} } as any, { cwd: "/Users/me/myproject", modelRegistry: registry });
 
+      const capturedState: string = registry.calls[0].context.state;
+      assert.equal(capturedState, "Working directory: /Users/me/myproject\nUser request:\nWrite python code");
       assert.ok(capturedState.includes("Working directory:"), "state has cwd");
       assert.ok(capturedState.includes("User request:"), "state has user request");
       assert.ok(capturedState.includes("Write python code"), "state has task text");
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 });
@@ -2345,12 +2132,11 @@ describe("subagent routing: Kev state format", () => {
 describe("subagent routing: concurrent Kev queries bounded by ~1x timeoutMs", () => {
   it("4 tasks with slow server complete in under 2x timeoutMs total", async () => {
     const TIMEOUT_MS = 200;
-    const { server, port } = await startKevServer((_req, _res) => {
-      // Never respond — each query will hit the timeout
-    });
+    // A decider that never answers and ignores the abort signal
+    const registry = fakeRegistry(() => 0.9, () => new Promise(() => {}));
 
     const saved = _getConfig();
-    _setConfig(makeCfg(port, { timeoutMs: TIMEOUT_MS }));
+    _setConfig(makeCfg({ timeoutMs: TIMEOUT_MS }));
 
     try {
       const catalog = loadCatalog();
@@ -2365,7 +2151,7 @@ describe("subagent routing: concurrent Kev queries bounded by ~1x timeoutMs", ()
 
       const start = Date.now();
       const input: any = { tasks };
-      await routeSubagentSkills(input, catalog, catalogNames, catalogNameSet, { on() {}, appendEntry() {} } as any, {});
+      await routeSubagentSkills(input, catalog, catalogNames, catalogNameSet, { on() {}, appendEntry() {} } as any, { modelRegistry: registry });
       const elapsed = Date.now() - start;
 
       // If sequential, would be ~4 x TIMEOUT_MS = 800ms.
@@ -2379,7 +2165,6 @@ describe("subagent routing: concurrent Kev queries bounded by ~1x timeoutMs", ()
       assert.ok(input.skill?.length > 0, "rules-only fallback names skills");
     } finally {
       _setConfig(saved);
-      server.close();
     }
   });
 });
@@ -2528,7 +2313,7 @@ describe("subagent routing: coding task with pyproject.toml gets python-design +
       ...saved,
       mode: "inject",
       maxSkillsPerTask: 3,
-      decider: { ...saved.decider, url: "http://127.0.0.1:1", timeoutMs: 50 },
+      timeoutMs: 50,
     });
     const appendedEntries: any[] = [];
     const mockPi = {
@@ -2570,7 +2355,7 @@ describe("subagent routing: text with foo.nix gets nix skill", () => {
       ...saved,
       mode: "inject",
       maxSkillsPerTask: 3,
-      decider: { ...saved.decider, url: "http://127.0.0.1:1", timeoutMs: 50 },
+      timeoutMs: 50,
     });
 
     try {
@@ -2602,7 +2387,7 @@ describe("subagent routing: Repo root from task text", () => {
       ...saved,
       mode: "inject",
       maxSkillsPerTask: 3,
-      decider: { ...saved.decider, url: "http://127.0.0.1:1", timeoutMs: 50 },
+      timeoutMs: 50,
     });
 
     try {
@@ -2636,7 +2421,7 @@ describe("subagent routing: read-only task unchanged from today", () => {
       ...saved,
       mode: "inject",
       maxSkillsPerTask: 3,
-      decider: { ...saved.decider, url: "http://127.0.0.1:1", timeoutMs: 50 },
+      timeoutMs: 50,
     });
     const appendedEntries: any[] = [];
     const mockPi = {
@@ -2672,7 +2457,7 @@ describe("subagent routing: skills absent from catalog are skipped", () => {
       ...saved,
       mode: "inject",
       maxSkillsPerTask: 3,
-      decider: { ...saved.decider, url: "http://127.0.0.1:1", timeoutMs: 50 },
+      timeoutMs: 50,
     });
 
     try {
@@ -2701,22 +2486,15 @@ describe("subagent routing: skills absent from catalog are skipped", () => {
 
 describe("subagent routing: maxSkillsPerTask cap holds", () => {
   it("caps at maxSkillsPerTask with language + software-design + Kev pick", async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) {
-        answers[name] = { type: "noul", noul: 0.9 };
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
+    const registry = fakeRegistry(() => 0.9);
 
     const saved = _getConfig();
     _setConfig({
       ...saved,
       mode: "inject",
       maxSkillsPerTask: 2, // cap at 2
-      decider: { ...saved.decider, url: `http://127.0.0.1:${port}`, timeoutMs: 2000, threshold: 0.30 },
+      timeoutMs: 2000,
+      threshold: 0.30,
     });
 
     const tmpDir = mkdtempSync(pathJoin(tmpdir(), "skill-router-test-"));
@@ -2732,7 +2510,7 @@ describe("subagent routing: maxSkillsPerTask cap holds", () => {
         tools: ["edit", "bash"],
       }];
 
-      await routeEach(tasks, catalog, catalogNames, catalogNameSet, { on() {}, appendEntry() {} } as any, { cwd: tmpDir });
+      await routeEach(tasks, catalog, catalogNames, catalogNameSet, { on() {}, appendEntry() {} } as any, { cwd: tmpDir, modelRegistry: registry });
 
       const sp = (tasks[0] as any).skill?.join(",") ?? "";
       const skillMatches = sp ? sp.split(",") : [];
@@ -2742,7 +2520,6 @@ describe("subagent routing: maxSkillsPerTask cap holds", () => {
     } finally {
       _setConfig(saved);
       rmSync(tmpDir, { recursive: true });
-      server.close();
     }
   });
 });
@@ -2757,7 +2534,7 @@ describe("subagent routing: shadow mode logs coding/languages without mutating",
       ...saved,
       mode: "shadow",
       maxSkillsPerTask: 3,
-      decider: { ...saved.decider, url: "http://127.0.0.1:1", timeoutMs: 50 },
+      timeoutMs: 50,
     });
     const appendedEntries: any[] = [];
     const mockPi = {
@@ -2795,22 +2572,16 @@ describe("subagent routing: shadow mode logs coding/languages without mutating",
 
 describe("subagent routing: input shapes and merging", () => {
   const setup = async () => {
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      const answers: Record<string, any> = {};
-      for (const name of Object.keys(parsed.questions)) answers[name] = { type: "noul", noul: 0.9 };
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers }));
-    });
+    const registry = fakeRegistry(() => 0.9);
     const saved = _getConfig();
-    _setConfig(makeCfg(port));
+    _setConfig(makeCfg());
     const catalog = loadCatalog();
     const catalogNames = [...catalog.keys()];
-    return { server, saved, args: [catalog, catalogNames, new Set(catalogNames), { on() {}, appendEntry() {} } as any, {}] as const };
+    return { saved, args: [catalog, catalogNames, new Set(catalogNames), { on() {}, appendEntry() {} } as any, { modelRegistry: registry }] as const };
   };
 
   it("unions picks from tasks[] into top-level skill", async () => {
-    const { server, saved, args } = await setup();
+    const { saved, args } = await setup();
     try {
       const input: any = { tasks: [
         { agent: "worker", task: "Write a unit test for the parser module" },
@@ -2819,11 +2590,11 @@ describe("subagent routing: input shapes and merging", () => {
       await routeSubagentSkills(input, ...args);
       assert.ok(Array.isArray(input.skill) && input.skill.includes("test-design"));
       assert.equal(input.tasks[0].systemPrompt, undefined);
-    } finally { _setConfig(saved); server.close(); }
+    } finally { _setConfig(saved); }
   });
 
   it("scores chain steps including parallel items", async () => {
-    const { server, saved, args } = await setup();
+    const { saved, args } = await setup();
     try {
       const input: any = { chain: [
         { agent: "scout", task: "What is the weather today?" },
@@ -2831,11 +2602,11 @@ describe("subagent routing: input shapes and merging", () => {
       ] };
       await routeSubagentSkills(input, ...args);
       assert.ok(input.skill?.includes("test-design"));
-    } finally { _setConfig(saved); server.close(); }
+    } finally { _setConfig(saved); }
   });
 
   it("leaves skill:false alone and dedupes existing array", async () => {
-    const { server, saved, args } = await setup();
+    const { saved, args } = await setup();
     try {
       const off: any = { task: "Write a unit test for the parser module", skill: false };
       await routeSubagentSkills(off, ...args);
@@ -2843,7 +2614,7 @@ describe("subagent routing: input shapes and merging", () => {
       const arr: any = { task: "Write a unit test for the parser module", skill: ["test-design"] };
       await routeSubagentSkills(arr, ...args);
       assert.equal(arr.skill.filter((n: string) => n === "test-design").length, 1);
-    } finally { _setConfig(saved); server.close(); }
+    } finally { _setConfig(saved); }
   });
 });
 
@@ -2925,17 +2696,9 @@ describe("route-prompt from frontmatter", () => {
   it("full description reaches the Kev question", async () => {
     const long = "Synthetic description. " + "word ".repeat(200) + "TAILMARK";
     const cat = loadCatalog(makeTmpCatalog({ alpha: { description: long } }));
-    let seen = "";
-    const { server, port } = await startKevServer((_req, res, body) => {
-      const parsed = JSON.parse(body);
-      seen = parsed.questions.alpha.instructions;
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ answers: { alpha: { type: "noul", noul: 0.9 } } }));
-    });
-    try {
-      await queryKev(new Map([["alpha", 0.75]]), cat, "state", makeCfg(port));
-      assert.ok(seen.includes("TAILMARK"));
-    } finally { server.close(); }
+    const registry = fakeRegistry(() => 0.9);
+    await queryKev(new Map([["alpha", 0.75]]), cat, "state", makeCfg(), registry);
+    assert.ok(registry.calls[0].context.questions.alpha.instructions.includes("TAILMARK"));
   });
 
   it("installed catalog routes the former enforcer skills; planner is manual", () => {
