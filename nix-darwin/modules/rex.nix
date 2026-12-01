@@ -43,7 +43,9 @@ in
     targets.darwin.defaults."com.superlogical.rex" = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
       "Workspace.terminalFontName" = "Iosevka Nerd Font Mono";
       "Workspace.terminalFontPointSize" = 15.0;
-      "Workspace.terminalFontStyle" = "SemiBold";
+      "Workspace.terminalFontStyle" = "Regular";
+      # Ghostty's font-thicken; approximates Kitty's heavier macOS text rendering.
+      "Workspace.terminalFontSmoothing" = true;
       "Workspace.terminalPaddingX" = 5.0;
       "Workspace.terminalPaddingY" = 5.0;
       "Workspace.terminalCursorStyle" = "bar";
