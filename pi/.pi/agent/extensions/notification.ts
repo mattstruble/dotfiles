@@ -1,8 +1,7 @@
 // notification — Pi extension
 // Terminal title reflecting session state with pi branding.
 // States: ⏳ (working), 󰂞 (permission needed), ✓ (idle/done)
-// Integrates with @nicknisi/pi-session-name for session titles and
-// @gotgenes/pi-permission-system for permission prompt awareness.
+// Integrates with @gotgenes/pi-permission-system for permission prompt awareness.
 // Disabled inside Rex (REX_BLOCK set): Rex shows pi's native program status itself.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";

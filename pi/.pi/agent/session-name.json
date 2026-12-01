@@ -1,0 +1,6 @@
+{
+  "autoName": "heuristic",
+  "setTitle": false,
+  "autoRename": true,
+  "renameModels": ["decider/default"]
+}

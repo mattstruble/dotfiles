@@ -307,6 +307,9 @@ in
         # Skill router configuration (mode: inject)
         ".pi/agent/skill-router.json".source = mkLink "${path}/pi/.pi/agent/skill-router.json";
 
+        # pi-session-name: auto-rename via decider/default, keep pi's own terminal title
+        ".pi/agent/configs/session-name.json".source = mkLink "${path}/pi/.pi/agent/session-name.json";
+
         # Pi web-search: disable curator browser popup
         ".pi/agent/web-search.json".source = mkLink "${path}/pi/.pi/agent/web-search.json";
 
@@ -795,6 +798,7 @@ in
         packages = [
           "npm:@gotgenes/pi-permission-system"
           "npm:@narumitw/pi-caffeinate"
+          "npm:@nicknisi/pi-session-name@0.4.1"
           "npm:@dreki-gg/pi-lsp"
           "npm:@quintinshaw/pi-dynamic-workflows"
           "npm:pi-cache-optimizer"
