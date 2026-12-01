@@ -526,5 +526,22 @@
   { "tool": "bash", "input": { "command": "git --bare push" }, "expect": "ask", "note": "long global option before the upload subcommand asks" },
   { "tool": "bash", "input": { "command": "git -c a=b push origin commit x" }, "expect": "ask", "note": "a later commit word must not turn an upload into an allow" },
   { "tool": "bash", "input": { "command": "git -C sub push origin commit x" }, "expect": "ask", "note": "a later commit word must not turn an upload into an allow" },
-  { "tool": "bash", "input": { "command": "git -c commit.gpgsign=false push origin commit x" }, "expect": "ask", "note": "the unsigned-commit allow covers only the commit subcommand" }
+  { "tool": "bash", "input": { "command": "git -c commit.gpgsign=false push origin commit x" }, "expect": "ask", "note": "the unsigned-commit allow covers only the commit subcommand" },
+  { "tool": "bash", "input": { "command": "bd create \"t\" -t task -p 2 -d \"In pi/.pi/agent/extensions/notification.ts, return when process.env.REX_BLOCK is set.\"" }, "expect": "allow", "note": "bd description prose is not a path, even when it names a file and contains .env." },
+  { "tool": "bash", "input": { "command": "bd update x-1 --append-notes \"In pi/.pi/agent/extensions/notification.ts, return when process.env.REX_BLOCK is set.\"" }, "expect": "allow", "note": "bd notes prose is not a path" },
+  { "tool": "bash", "input": { "command": "bd label add x-1 config/app.env.bak" }, "expect": "allow", "note": "bd label names are not paths" },
+  { "tool": "bash", "input": { "command": "nix eval --json '.#darwinConfigurations.MacStruble.config.programs.git.signing.key'" }, "expect": "allow", "note": "a nix eval attribute path ending in .key is not a key file" },
+  { "tool": "bash", "input": { "command": "bd create \"t\" --body-file ~/.ssh/id_ed25519" }, "expect": "deny", "note": "--body-file reads its file, so the path rules apply" },
+  { "tool": "bash", "input": { "command": "bd create \"t\" --body-file=.env.local" }, "expect": "deny", "note": "--body-file=value reads its file, so the path rules apply" },
+  { "tool": "bash", "input": { "command": "bd comment x-1 --file .env" }, "expect": "deny", "note": "bd comment --file reads its file" },
+  { "tool": "bash", "input": { "command": "bd create \"t\" -f .env" }, "expect": "deny", "note": "-f must be guarded separately from --file" },
+  { "tool": "bash", "input": { "command": "bd close x-1 --reason-file .env" }, "expect": "deny", "note": "bd close --reason-file reads its file" },
+  { "tool": "bash", "input": { "command": "bd create \"t\" --repo ~/.ssh/x.key" }, "expect": "deny", "note": "--repo can name a path, so the path rules apply" },
+  { "tool": "bash", "input": { "command": "bd create \"t\" -d \"$(cat .env)\"" }, "expect": "deny", "note": "a command substitution inside the description keeps its own read" },
+  { "tool": "bash", "input": { "command": "bd export -o .env.prod" }, "expect": "deny", "note": "bd export is not declared, so its output path is gated" },
+  { "tool": "bash", "input": { "command": "nix eval --file ~/.aws/credentials" }, "expect": "deny", "note": "nix eval --file reads its file" },
+  { "tool": "bash", "input": { "command": "nix eval -f ~/.aws/credentials" }, "expect": "deny", "note": "nix eval -f reads its file" },
+  { "tool": "bash", "input": { "command": "nix eval --expr 'builtins.readFile ~/.ssh/id_rsa'" }, "expect": "deny", "note": "nix eval --expr can read any file, so the path rules apply" },
+  { "tool": "bash", "input": { "command": "bd --json create \"t\" -d \"In pi/.pi/agent/extensions/notification.ts, return when process.env.REX_BLOCK is set.\"" }, "expect": "deny", "note": "KNOWN LIMIT: a global flag before the subcommand withdraws the declaration, so the description is path-checked" },
+  { "tool": "bash", "input": { "command": "bd create \"t\" -p 2 -f.env" }, "expect": "allow", "note": "KNOWN LIMIT: the package does not extract a short option's attached value as a path" }
 ]

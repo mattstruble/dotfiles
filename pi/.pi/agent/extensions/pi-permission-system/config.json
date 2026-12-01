@@ -1178,6 +1178,55 @@
     },
     "du": {
       "effects": "read"
+    },
+    "bd": {
+      "unlessOption": [
+        "--body-file",
+        "--design-file",
+        "--reason-file",
+        "--file",
+        "-f",
+        "--graph",
+        "--metadata",
+        "--db",
+        "--database",
+        "--repo",
+        "--directory",
+        "-C",
+        "--mem-profile",
+        "--cpu-profile"
+      ],
+      "subcommands": {
+        "create": [],
+        "update": [],
+        "close": [],
+        "comment": [],
+        "note": [],
+        "remember": [],
+        "q": [],
+        "reopen": [],
+        "defer": [],
+        "epic": [],
+        "label": []
+      }
+    },
+    "nix": {
+      "subcommands": {
+        "eval": {
+          "effects": [],
+          "unlessOption": [
+            "--file",
+            "-f",
+            "--expr",
+            "--write-to",
+            "--include",
+            "-I",
+            "--override-input",
+            "--reference-lock-file",
+            "--output-lock-file"
+          ]
+        }
+      }
     }
   }
 }
