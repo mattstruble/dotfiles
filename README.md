@@ -56,14 +56,13 @@ skills, every configuration option, and the tests are in
 
 ## Kev Decision Server
 
-A local Kev model server that answers noul (yes/no probability) questions for
-the [Skill Router](#skill-router). The router does not call it directly: it asks the Pi decision model
-`decider/default`, which the `decider.ts` extension registers from [`decider.json`](#deciderjson) (default URL
-`http://127.0.0.1:8008`). The router's own `skill-router.json` holds only `threshold` (probability a hit needs) and
-`timeoutMs` (per-turn latency budget, default 1500; on expiry or any decider error the rules decide). Loopback only,
-`127.0.0.1:8008`. Managed as
-a launchd user agent via nix-darwin — enabled on every host from the shared
-`nix-darwin/home.nix`.
+A local Kev model server that answers noul (yes/no probability) questions for the [Skill Router](#skill-router). The
+router does not call it directly: it asks the Pi decision model `decider/default`, which the `decider.ts` extension
+registers from [`decider.json`](#deciderjson) (default URL `http://127.0.0.1:8008`). The connection (URL, path, model,
+authentication) is set in `decider.json`; `skill-router.json` keeps the router settings, including `threshold` and
+`timeoutMs` for the decider. The router keys are in the
+[configuration table](pi/.pi/agent/extensions/skill-router.md#configuration). Managed as a launchd user agent via
+nix-darwin — enabled on every host from the shared `nix-darwin/home.nix`.
 
 **Endpoints:** `POST /v1/systemone` (noul answers), `GET /v1/models` (health check).
 
