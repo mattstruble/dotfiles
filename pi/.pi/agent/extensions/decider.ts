@@ -7,6 +7,8 @@
  * host; the real model name goes only into the request body.
  *
  * Config: ~/.pi/agent/decider.json (url, path, model, apiKeyCommand, timeoutMs).
+ * `"enabled": false` registers no model (verifier-off): skill-router then uses
+ * its rule fallback at once.
  * No pi packages are imported at runtime, so the tests run without node_modules.
  */
 
@@ -62,7 +64,7 @@ export function validateDeciderUrl(url: string): { ok: boolean; disable: boolean
 
 export interface LoadedConfig {
   cfg: DeciderConfig;
-  /** True when the config is unusable (bad URL); the provider is then not registered. */
+  /** True when the config is unusable (bad URL) or `enabled` is false; the provider is then not registered. */
   disabled: boolean;
   warnings: string[];
 }
@@ -76,6 +78,8 @@ export function parseConfig(raw: unknown): LoadedConfig {
     return { cfg, disabled: false, warnings };
   }
   const r = raw as Record<string, unknown>;
+  if (r.enabled === false) return { cfg, disabled: true, warnings };
+  if (r.enabled !== undefined && r.enabled !== true) warnings.push("enabled: expected boolean; using default (enabled)");
   for (const k of ["url", "path", "model"] as const) {
     if (r[k] === undefined) continue;
     if (typeof r[k] === "string" && (r[k] as string).length > 0) cfg[k] = r[k] as string;
@@ -112,7 +116,7 @@ export function loadConfig(configPath = join(process.env.HOME ?? "", ".pi/agent/
 // ── Auth ────────────────────────────────────────────────────────────
 
 const execFileAsync = promisify(execFile);
-// Command tokens (e.g. `example-cli token`, valid 1 h) are reused for 5 min, so the command stays off the hot path.
+// Command tokens are reused for 5 min, so the command stays off the hot path.
 const TOKEN_TTL_MS = 5 * 60_000;
 const TOKEN_COMMAND_TIMEOUT_MS = 10_000;
 const _tokenCache = new Map<string, { token: string; expiresAt: number }>();

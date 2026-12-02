@@ -68,9 +68,13 @@ skills, and applies in subagent and workflow children because they load this ext
 
 ## Configuration
 
-`~/.pi/agent/skill-router.json`, linked by Home Manager to `pi/.pi/agent/skill-router.json` in this repo, so edits
-take effect without a rebuild. The file is read once when the extension loads: restart Pi after changing it. A
-missing file means all defaults. Invalid JSON means all defaults; an invalid field falls back to its default, and
+`~/.pi/agent/skill-router.json` is generated: Home Manager renders it into the Nix store from the
+`programs.pi-extensions.skill-router.settings` option, whose default is the contents of
+`pi/.pi/agent/skill-router.json` in this repo. Editing the checked-in file changes nothing until you rebuild, and a
+host that sets the option ignores the file. To change a value for one host, set the option there, for example
+`programs.pi-extensions.skill-router.settings = { mode = "shadow"; };` (the value replaces the whole default, so
+repeat any other key you want to keep). The extension reads the file once when it loads: restart Pi after the
+rebuild. A missing file means all defaults. Invalid JSON means all defaults; an invalid field falls back to its default, and
 one warning lists every invalid field. Unknown keys are ignored, including an old `decider` block: the decider's URL,
 path, model name and authentication now live in `~/.pi/agent/decider.json` (see
 [decider.json](../../../../README.md#deciderjson)).
@@ -89,11 +93,8 @@ sent only to the decider that `decider.json` points at.
 
 Which Kev checkpoint answers is set per host by `services.kev-server.model` in the nix-darwin config
 (`jaredpalmer/kev-0.8b` by default, `jaredpalmer/kev-4b` on MacStruble); the router config does not change.
-On lm-mstruble, with `useHostedDecider = true`, the host config points `decider.json` at the hosted
-`hosted-verifier` behind the AI gateway (`/v1/verify`, bearer from
-`example-cli token`) and sets `threshold` to 0.53 here. On the 149 replay labels it matched Kev-0.8B's recall with fewer wrong
-injections, and under load it held twice as many concurrent routing calls within the 1.5 s timeout. kev-server is
-turned off on that host while the toggle is on.
+A host config can point `decider.json` at a hosted decider with the same request and response shape, and set its
+own `threshold` here.
 
 ## Checking what it did
 

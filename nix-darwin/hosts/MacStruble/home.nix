@@ -149,15 +149,11 @@ in
         }
       );
 
-      home.file.".pi/agent/web-search.json".source = lib.mkForce (
-        pkgs.writeText "pi-web-search.json" (
-          builtins.toJSON {
-            provider = "mjolnir";
-            model = "qwen3.8-flash-next";
-            curator = "none";
-          }
-        )
-      );
+      programs.pi-extensions.web-search.settings = {
+        provider = "mjolnir";
+        model = "qwen3.8-flash-next";
+        curator = "none";
+      };
 
       # 64 GB host: Kev-4B instead of the shared 0.8B default (~9 GB weights, ~17 GB load peak).
       services.kev-server = {

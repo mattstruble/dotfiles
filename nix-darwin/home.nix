@@ -11,42 +11,9 @@
 
 let
   tmpdir = "/tmp";
-  userName = import ./hosts/${hostname}/username.nix;
-  home = "/Users/${userName}";
-  path = "${home}/dotfiles";
+  home = config.home.homeDirectory;
+  path = config.programs.dotfiles.path;
 
-  # Extensions loaded inside subagent and workflow children. `name` is how
-  # pi-dynamic-workflows identifies an extension; pi-subagents takes the path.
-  # pi-permission-system is loaded too; observed behaviour in children:
-  # - foreground pi-subagents and workflow children deny "ask" at once, with no prompt and no hang;
-  # - background pi-subagents children forward asks to the parent and time out to a deferred denial;
-  # - deny rules hold everywhere.
-  piChildExtensions = [
-    {
-      name = "decider";
-      path = "${home}/.pi/agent/extensions/decider.ts";
-    }
-    {
-      name = "skill-router";
-      path = "${home}/.pi/agent/extensions/skill-router.ts";
-    }
-    {
-      name = "guardrails";
-      path = "${home}/.pi/agent/extensions/guardrails.ts";
-    }
-    {
-      name = "audit";
-      path = "${home}/.pi/agent/extensions/audit.ts";
-    }
-    {
-      name = "pi-rtk-optimizer";
-      path = "${home}/.pi/agent/npm/node_modules/pi-rtk-optimizer/index.ts";
-    }
-    {
-      name = "@gotgenes/pi-permission-system";
-      path = "${home}/.pi/agent/npm/node_modules/@gotgenes/pi-permission-system/src/index.ts";
-    }
-  ];
   # Obsidian Linter data.json. Not set via programs.obsidian's plugin `settings`: the linter
   # back-fills every rule's defaults on load and saves, which fails on a read-only store link.
   # Merged into a writable file instead; rules not listed here are forced off.
@@ -256,114 +223,6 @@ in
 
         ".local/bin/vim_opener".source = mkLink "${path}/commands/.local/bin/vim_opener";
         ".local/bin/um".source = mkLink "${path}/commands/.local/bin/um";
-
-        # beads: one Dolt database per repo on the shared server, with the
-        # per-project beads dir under ~/.local/share/beads instead of in the
-        # repo. Repos keep their own issue prefix and Dolt history; nothing
-        # shows up in `git status`. bd_store is the policy (prefix rule,
-        # collision rule, seeding) and is runnable on its own to ask where a
-        # repo's tracker lives.
-        ".local/bin/bd_store".source = mkLink "${path}/commands/.local/bin/bd_store";
-
-        # Shadows the packaged bd — ~/.local/bin precedes ~/.nix-profile/bin in
-        # PATH — so shell, Make, and agent plugins all get store resolution
-        # without each carrying its own wrapper.
-        ".local/bin/bd" = {
-          text = ''
-            #!${pkgs.bash}/bin/bash
-            # bd_store seeds a new store by calling bd; _BD_WRAPPED stops that
-            # call from coming back here instead of resolving a store.
-            if [ -n "''${_BD_WRAPPED:-}" ]; then
-              exec ${pkgs.beads}/bin/bd "$@"
-            fi
-
-            _BD_WRAPPED=1
-            BD_REAL=${pkgs.beads}/bin/bd
-            export _BD_WRAPPED BD_REAL
-
-            # Ambient store selection is hostile here: BEADS_DIR can point at
-            # another project and BEADS_DOLT_SHARED_SERVER overrides the mode
-            # this repo's store pins.
-            unset BEADS_DIR BEADS_DOLT_SHARED_SERVER
-
-            store=$("''${HOME}/.local/bin/bd_store" 2>/dev/null) || store=""
-            # Empty outside a git repo: no store to resolve, so bd runs as-is.
-            [ -n "$store" ] && export BEADS_DIR="$store"
-
-            exec ${pkgs.beads}/bin/bd "$@"
-          '';
-          executable = true;
-        };
-
-        # Ponytail: expose full repo so plugin's relative requires resolve
-        ".local/share/ponytail".source = inputs.ponytail;
-
-        # Pi LSP server configuration
-        ".pi/agent/extensions/lsp/config.json".source = mkLink "${path}/pi/.pi/agent/lsp-config.json";
-
-        # Decider bridge configuration (registers decider/default)
-        ".pi/agent/decider.json".source = mkLink "${path}/pi/.pi/agent/decider.json";
-
-        # Skill router configuration (mode: inject)
-        ".pi/agent/skill-router.json".source = mkLink "${path}/pi/.pi/agent/skill-router.json";
-
-        # pi-session-name: auto-rename via decider/default, keep pi's own terminal title
-        ".pi/agent/configs/session-name.json".source = mkLink "${path}/pi/.pi/agent/session-name.json";
-
-        # Pi web-search: disable curator browser popup
-        ".pi/agent/web-search.json".source = mkLink "${path}/pi/.pi/agent/web-search.json";
-
-        # Pi themes
-        ".pi/agent/themes".source = mkLink "${path}/pi/.pi/agent/themes";
-
-        # Pi subagent profiles: one directory symlink, not per-file links —
-        # pi-subagents skips symlinked entries (Dirent.isFile() is false for them).
-        ".pi/agent/agents".source = mkLink "${path}/pi/.pi/agent/agents";
-
-        # pi-dynamic-workflows: tiers from the per-host model map; no auto-run on the word "workflow".
-        # One tier per role (coder, reviewers, auditors) plus small/medium/big, so workflow
-        # scripts route each role the same way pi-subagents' agentOverrides do.
-        ".pi/workflows/model-tiers.json".text = builtins.toJSON {
-          tiers =
-            let
-              m = config.programs.ai-agents.pi.modelMap;
-            in
-            removeAttrs m [
-              "default"
-              "small_model"
-            ]
-            // {
-              small = m.small_model;
-              medium = m.coder;
-              big = m.default;
-            };
-        };
-
-        # Orchestrator scripts as saved workflows, called by name instead of pasted inline.
-        ".pi/workflows/saved/orchestrator_wave.json".text = builtins.toJSON {
-          name = "orchestrator_wave";
-          description = "Orchestrator: code, review, and retry one wave of beads tasks in prepared worktrees";
-          scriptPath = "orchestrator_wave.js";
-        };
-        ".pi/workflows/saved/orchestrator_wave.js".source =
-          "${inputs.skills-mattstruble}/orchestrator/references/wave.js";
-        ".pi/workflows/saved/orchestrator_strong_pass.json".text = builtins.toJSON {
-          name = "orchestrator_strong_pass";
-          description = "Orchestrator: deep review of the integrated working branch (wave mode: delta since the last strong pass; epic mode: whole base range)";
-          scriptPath = "orchestrator_strong_pass.js";
-        };
-        ".pi/workflows/saved/orchestrator_strong_pass.js".source =
-          "${inputs.skills-mattstruble}/orchestrator/references/strong-pass.js";
-        ".pi/workflows/saved/orchestrator_audit.json".text = builtins.toJSON {
-          name = "orchestrator_audit";
-          description = "Orchestrator: audit an epic's integration branch per ticket and against its plan";
-          scriptPath = "orchestrator_audit.js";
-        };
-        ".pi/workflows/saved/orchestrator_audit.js".source =
-          "${inputs.skills-mattstruble}/orchestrator/references/audit.js";
-
-        # Written as a real file by home.activation.piSettings so pi and its extensions can persist state.
-        ".pi/agent/settings.json".enable = false;
       };
 
     activation.setupDockerCliPlugins = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
@@ -388,56 +247,6 @@ in
         mkdir -p "$DOCKER_CONFIG"
         echo '{"cliPluginsExtraDirs": ["'"$BREW_PLUGINS"'"]}' | ${pkgs.jq}/bin/jq . > "$DOCKER_CONFIG_JSON"
       fi
-    '';
-
-    # Pi npm extensions follow latest on every switch. `pi update` exits before any session
-    # starts, so no extension (pi-subagents' worktree reaper included) loads. allowScripts is
-    # name-only so updates stay trusted; npm ignores an .npmrc policy once package.json has one.
-    activation.piExtensions = lib.hm.dag.entryAfter [ "writeBoundary" "piInstallPackages" ] ''
-      piNpm="$HOME/.pi/agent/npm/package.json"
-      if [ -f "$piNpm" ]; then
-        ${pkgs.jq}/bin/jq --argjson allow '${
-          builtins.toJSON (
-            lib.genAttrs [
-              "pi-rtk-optimizer"
-              "tree-sitter-bash"
-              "esbuild"
-              "protobufjs"
-              "@google/genai"
-            ] (_: true)
-          )
-        }' '.allowScripts = $allow' "$piNpm" >"$piNpm.tmp" && mv "$piNpm.tmp" "$piNpm"
-      fi
-      if [ -z "''${DRY_RUN:-}" ]; then
-        NODE_EXTRA_CA_CERTS="${ca-bundle_crt}" PATH="${pkgs.nodejs}/bin:${pkgs.git}/bin:$PATH" \
-          "${pkgs.coreutils}/bin/timeout" 300 ${pkgs.pi}/bin/pi update --extensions ||
-          echo "WARNING: pi update --extensions failed or timed out; run it manually" >&2
-      fi
-    '';
-
-    # Nix-managed keys win on every switch; keys written at runtime (e.g. pi-effort's
-    # per-model levels) survive. Runs before piInstallPackages, which also writes the file.
-    activation.piSettings = lib.hm.dag.entryBetween [ "piInstallPackages" ] [ "linkGeneration" ] ''
-      settings="$HOME/.pi/agent/settings.json"
-      if [ -z "''${DRY_RUN:-}" ]; then
-        mkdir -p "$(dirname "$settings")"
-        if [ -L "$settings" ] || [ ! -f "$settings" ]; then
-          rm -f "$settings"
-          echo '{}' >"$settings"
-        fi
-        ${pkgs.jq}/bin/jq --slurpfile nix ${config.home.file.".pi/agent/settings.json".source} \
-          '. * $nix[0]' "$settings" >"$settings.tmp" && mv "$settings.tmp" "$settings" || rm -f "$settings.tmp"
-      fi
-    '';
-
-    # Copied, not symlinked from the store: the in-session /permission-system toggle rewrites this
-    # file, and each switch resets it to the checked-in policy. Nix JSON generation would also
-    # sort keys, and rule precedence follows order (last match wins).
-    activation.piPermissionPolicy = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-      policy="$HOME/.pi/agent/extensions/pi-permission-system/config.json"
-      run ${pkgs.coreutils}/bin/rm -f "$policy"
-      run ${pkgs.coreutils}/bin/install -D -m 0644 \
-        ${path}/pi/.pi/agent/extensions/pi-permission-system/config.json "$policy"
     '';
 
     activation.obsidianLinter = lib.hm.dag.entryAfter [ "linkGeneration" ] (
@@ -557,7 +366,7 @@ in
     };
 
   imports = [
-    inputs.ai-agents.homeManagerModules.default
+    inputs.self.modules.homeManager.pi
     inputs.agent-sandbox.homeManagerModules.default
     ./modules/aws.nix
     ./modules/beads-server.nix
@@ -568,14 +377,9 @@ in
     ./modules/llm-wiki.nix
     ./modules/neovim-treesitter.nix
     ./modules/opencode-profiles.nix
-    ./modules/pi-mcp.nix
-    ./modules/pi-subagents.nix
-    ./modules/pi-profiles.nix
-    ./modules/sol-pi.nix
     ./modules/pdf-fast.nix
     ./modules/pdf-visual.nix
     ./modules/rex.nix
-    ./modules/rtk.nix
     ./modules/sketchybar-lua.nix
     ./modules/sops.nix
   ];
@@ -591,12 +395,11 @@ in
       ];
     };
 
+    # Every host that passes ca-bundle_crt keeps it for `pi update --extensions`.
+    pi-extensions.caBundleFile = lib.mkDefault ca-bundle_crt;
+
     ai-agents = {
-      enable = true;
-      agents = [
-        "opencode"
-        "pi"
-      ];
+      agents = [ "opencode" ];
       opencode.profiles = {
         ai = {
           dirs = [ "~/software/ai" ];
@@ -611,95 +414,6 @@ in
           dirs = [
             "~/software/nix"
             "~/dotfiles"
-          ];
-        };
-      };
-
-      skills = {
-        # Always-on: workflow, meta, and cross-cutting skills
-        mattstruble-base = {
-          source = inputs.skills-mattstruble;
-          priority = 200;
-          include = [
-            "brainstorm"
-            "code-reviewer"
-            "daily-log"
-            "git-commit"
-            "git-pr"
-            "knowledge-base"
-            "orchestrator"
-            "wiki-hygiene"
-            "planner"
-            "pr-reviewer"
-            "prd-to-stories"
-            "prd-writing"
-            "software-design"
-            "skill-creator"
-            "technical-writing"
-            "test-design"
-            "test-driven-development"
-          ];
-        };
-
-        # Software development skills
-        mattstruble-software = {
-          source = inputs.skills-mattstruble;
-          priority = 200;
-          profiles = [ "software" ];
-          include = [
-            "api-design"
-            "application-architecture"
-            "docker"
-            "logging"
-            "python-design"
-          ];
-        };
-
-        # Nix / dotfiles / config skills
-        mattstruble-nix = {
-          source = inputs.skills-mattstruble;
-          priority = 200;
-          profiles = [ "nix" ];
-          include = [
-            "nix"
-            "nix-dendritic"
-            "nix-packaging"
-          ];
-        };
-        # Infra skills
-        mattstruble-infra = {
-          source = inputs.skills-mattstruble;
-          priority = 200;
-          profiles = [ "infra" ];
-          include = [
-            "grafana"
-            "helm"
-            "homelab-monitoring"
-            "k3s"
-            "k8s-networking"
-            "k8s-operations"
-            "k8s-storage"
-            "k8s-workloads"
-            "logql"
-            "promql"
-          ];
-        };
-        # AI Skills
-        mattstruble-ai = {
-          source = inputs.skills-mattstruble;
-          priority = 200;
-          profiles = [ "ai" ];
-          include = [
-            "agent-architecture"
-            "agent-evaluation"
-            "agent-memory"
-            "agent-post-training"
-            "agent-self-evolution"
-            "agent-tool-design"
-            "context-engineering"
-            "ml-post-training"
-            "multi-agent-collaboration"
-            "rag-design"
           ];
         };
       };
@@ -725,90 +439,6 @@ in
           command = [ "mcp-nixos" ];
           enabled = false;
         };
-      };
-
-      pi = {
-        config = {
-          # High by default: the mjolnir fleet models all take reasoning effort
-          # (pi-effort pins them to high anyway), and the orchestrator sessions
-          # run high; medium wasted a model_change on every session start.
-          defaultThinkingLevel = "high";
-          theme = "bamboo";
-          enableSkillCommands = true;
-          defaultProjectTrust = "always";
-          hideThinkingBlock = false;
-          defaultTools = [ "+codemode" ];
-          # Same npm in pi sessions and in the activation update (Homebrew's is not on that PATH).
-          npmCommand = [ "${pkgs.nodejs}/bin/npm" ];
-          compaction = {
-            enabled = true;
-            keepRecentTokens = 20000;
-          };
-          # pi-subagents role models come from the per-host model map; children load
-          # the same safety/skill extensions as workflow children (see piChildExtensions).
-          subagents = {
-            defaultExtensions = map (e: e.path) piChildExtensions;
-            agentOverrides =
-              lib.recursiveUpdate
-                (lib.mapAttrs (_: model: { inherit model; }) (
-                  removeAttrs config.programs.ai-agents.pi.modelMap [
-                    "default"
-                    "small_model"
-                  ]
-                ))
-                {
-                  # An agent's own list replaces defaultExtensions, so repeat them.
-                  fetcher.extensions = map (e: e.path) piChildExtensions ++ [
-                    "${home}/.pi/agent/npm/node_modules/pi-web-access/dist"
-                  ];
-                };
-          };
-        };
-        systemPromptFile = config.lib.file.mkOutOfStoreSymlink "${path}/pi/.pi/agent/SYSTEM.md";
-        extensions =
-          builtins.listToAttrs (
-            map
-              (f: {
-                name = f;
-                value = config.lib.file.mkOutOfStoreSymlink "${path}/pi/.pi/agent/extensions/${f}";
-              })
-              [
-                "decider.ts"
-                "skill-router.ts"
-                "memory.ts"
-                "skills-picker.ts"
-                "guardrails.ts"
-                "tool-shelf.ts"
-                "beads.ts"
-                "knowledge-base.ts"
-                "ponytail-skills.ts"
-                "conductor.ts"
-                "notification.ts"
-                "audit.ts"
-                "plan-critic-gate.ts"
-                "review-dispatch.ts"
-                "token-ledger.ts"
-                "preflight.ts"
-                "statusline.ts"
-              ]
-          );
-        # The upstream ponytail pi-extension is not loaded: its always-on system-prompt
-        # section regressed approved turns in a replay. ponytail-skills.ts keeps its
-        # skills available on demand.
-        packages = [
-          "npm:@gotgenes/pi-permission-system"
-          "npm:@narumitw/pi-caffeinate"
-          "npm:@nicknisi/pi-session-name@0.4.1"
-          "npm:@dreki-gg/pi-lsp"
-          "npm:@quintinshaw/pi-dynamic-workflows"
-          "npm:pi-cache-optimizer"
-          "npm:pi-effort"
-          "npm:pi-rtk-optimizer"
-          "npm:pi-subagents"
-          "npm:@sting8k/pi-vcc"
-          "npm:pi-vim"
-          "npm:pi-web-access"
-        ];
       };
 
       opencode = {
@@ -936,28 +566,6 @@ in
             webfetch = "allow";
           };
         };
-      };
-    };
-
-    pi-workflows.settings = {
-      keywordTriggerEnabled = false; # no auto-run on the word "workflow"
-      providerMiddlewareExtensions = map (e: e.name) piChildExtensions;
-    };
-    # Keep the subagent tool active instead of behind the subagents_enable loader.
-    pi-subagents.config.toolActivation = "eager";
-
-    pi-mcp.servers = {
-      context7 = {
-        url = "https://mcp.context7.com/mcp";
-        exposure = "direct";
-        description = "Up-to-date documentation and code examples for libraries and frameworks.";
-      };
-      nixos = {
-        command = "uvx";
-        args = [ "mcp-nixos" ];
-        sandbox.domains = [ "search.nixos.org" ];
-        sandbox.allow = [ "$HOME/Library/Application Support/fastmcp" ];
-        description = "Search NixOS packages and options, Home Manager options, and nix-darwin options.";
       };
     };
 
@@ -1345,11 +953,6 @@ in
         SSH_AUTH_SOCK = "${onePassPath}";
         TINC_USE_NIX = "yes";
         WORDCHARS = "";
-        BEADS_SKIP_IDENTITY_CHECK = "1";
-        # BEADS_DOLT_SHARED_SERVER deliberately unset: each store pins
-        # dolt_mode = "server" in its own metadata.json. Exported globally it
-        # overrides that pin in every repo, which is how repos ended up asking
-        # the shared server for databases they never had.
       };
 
       shellAliases = {

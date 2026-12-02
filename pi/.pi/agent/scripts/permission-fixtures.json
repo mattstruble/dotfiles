@@ -364,7 +364,7 @@
   { "tool": "bash", "input": { "command": "otool -L /opt/homebrew/opt/sketchybar/bin/sketchybar" }, "expect": "allow", "note": "declared read-only command, absolute path outside the repo" },
   { "tool": "bash", "input": { "command": "df -h /nix /System/Volumes/Data" }, "expect": "allow", "note": "declared read-only command" },
   { "tool": "bash", "input": { "command": "du -sh /nix/var/nix/builds" }, "expect": "allow", "note": "declared read-only command" },
-  { "tool": "bash", "input": { "command": "cd /Users/mstruble/Software/chariot" }, "expect": "allow", "note": "cd is a pure reader" },
+  { "tool": "bash", "input": { "command": "cd /Users/mstruble/Software/project" }, "expect": "allow", "note": "cd is a pure reader" },
   { "tool": "bash", "input": { "command": "touch ~/other/x" }, "expect": "ask", "note": "unknown-direction external path still asks for write (bare external_directory not loosened)" },
   { "tool": "bash", "input": { "command": "ls src/env" }, "expect": "allow", "note": "a path ending in /env is not the env command" },
   { "tool": "bash", "input": { "command": "cat config/env" }, "expect": "allow", "note": "a path ending in /env is not the env command" },

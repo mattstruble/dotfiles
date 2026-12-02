@@ -128,3 +128,80 @@ test("before_agent_start injects when mode is shadow or file missing", async () 
     assert.match(r!.message.content, /topics\/kubernetes-networking/);
   }
 });
+
+function setupHome(config: unknown | null, wikiDir: string): string {
+  const home = mkdtempSync(join(tmpdir(), "kb-test-"));
+  mkdirSync(join(home, wikiDir), { recursive: true });
+  writeFileSync(join(home, wikiDir, "INDEX.md"), INDEX);
+  if (config !== null) {
+    mkdirSync(join(home, ".config", "knowledge-base"), { recursive: true });
+    writeFileSync(join(home, ".config", "knowledge-base", "config.json"), JSON.stringify(config));
+  }
+  return home;
+}
+
+async function withHome<T>(home: string, fn: () => Promise<T>): Promise<T> {
+  const oldHome = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    return await fn();
+  } finally {
+    process.env.HOME = oldHome;
+  }
+}
+
+function load() {
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  const execs: { cmd: string; args: string[] }[] = [];
+  knowledgeBase({
+    on: (n: string, h: (e: unknown, c: unknown) => unknown) => handlers.set(n, h),
+    exec: async (cmd: string, args: string[]) => {
+      execs.push({ cmd, args });
+      return { stdout: " M x.md\n", stderr: "", code: 0 };
+    },
+  } as never);
+  return { handlers, execs };
+}
+
+test("reads INDEX.md from the configured wiki path and names it in the heading", async () => {
+  const home = setupHome({}, "notes/wiki");
+  writeFileSync(join(home, ".config", "knowledge-base", "config.json"), JSON.stringify({ wikiPath: join(home, "notes", "wiki") }));
+  const r = await withHome(home, async () => {
+    const { handlers } = load();
+    await handlers.get("session_start")!({}, { sessionManager: { getEntries: () => [] } });
+    return (await handlers.get("before_agent_start")!({ messageType: "user", prompt: P1 }, {})) as { message: { content: string } };
+  });
+  assert.match(r.message.content, /topics\/kubernetes-networking/);
+  assert.match(r.message.content, /## Knowledge Base \(~\/notes\/wiki\)/);
+});
+
+test("default wiki heading is ~/llm-wiki without a config file", async () => {
+  const home = setupHome(null, "llm-wiki");
+  const r = await withHome(home, async () => {
+    const { handlers } = load();
+    await handlers.get("session_start")!({}, { sessionManager: { getEntries: () => [] } });
+    return (await handlers.get("before_agent_start")!({ messageType: "user", prompt: P1 }, {})) as { message: { content: string } };
+  });
+  assert.match(r.message.content, /## Knowledge Base \(~\/llm-wiki\)/);
+});
+
+test("agent_settled runs git status, add, commit and push by default", async () => {
+  const home = setupHome(null, "llm-wiki");
+  const execs = await withHome(home, async () => {
+    const { handlers, execs } = load();
+    await handlers.get("agent_settled")!({}, {});
+    return execs;
+  });
+  assert.equal(execs[0].cmd, "git");
+  assert.match(execs[1].args.join(" "), /git add -A && git commit .* && git push/);
+});
+
+test("agent_settled runs no git command when autoPush is false", async () => {
+  const home = setupHome({ autoPush: false }, "llm-wiki");
+  const execs = await withHome(home, async () => {
+    const { handlers, execs } = load();
+    await handlers.get("agent_settled")!({}, {});
+    return execs;
+  });
+  assert.deepEqual(execs, []);
+});

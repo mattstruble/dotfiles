@@ -1,7 +1,4 @@
 ---
-# Model assignments:
-#   lm-mstruble (work): amazon-bedrock/anthropic.claude-sonnet-4-6
-#   MacStruble (home):  qwen/qwen3-235b-a22b
 description: "Reviews beads task graphs for quality: missing dependencies, unclear acceptance criteria, scope gaps, oversized tasks, and ordering issues"
 mode: subagent
 temperature: 0.3

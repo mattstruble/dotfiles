@@ -189,15 +189,7 @@ let
     bedrock_model = cfg.bedrockModel;
     aws_region = cfg.awsRegion;
     cognee_url = "http://127.0.0.1:${toString cfg.cogneePort}";
-    wiki_source = "${homeDir}/llm-wiki";
-  };
-
-  clientConfig = {
-    inherit (cfg) mode injectArm entityAware;
-    gatewayUrl = "http://127.0.0.1:${toString cfg.gatewayPort}";
-    startBudget = 1000;
-    topupBudget = 500;
-    inherit (cfg) sessionBudget;
+    wiki_source = config.programs.pi-extensions.knowledge-base.wikiPath;
   };
 in
 {
@@ -298,14 +290,22 @@ in
 
     sourceDir = lib.mkOption {
       type = lib.types.str;
-      default = "${homeDir}/dotfiles/memory-gateway";
+      default = "${config.programs.dotfiles.path}/memory-gateway";
       description = "Out-of-store checkout of the memory-gateway project (pyproject.toml + uv.lock).";
     };
   };
 
   config = lib.mkIf cfg.enable {
     xdg.configFile."memory-gateway/config.json".text = builtins.toJSON gatewayConfig;
-    xdg.configFile."memory-gateway/client.json".text = builtins.toJSON clientConfig;
+
+    # The client config is written by the pi aspect (programs.pi-extensions.memory).
+    programs.pi-extensions.memory = {
+      enable = true;
+      inherit (cfg) mode injectArm entityAware sessionBudget;
+      gatewayUrl = "http://127.0.0.1:${toString cfg.gatewayPort}";
+      startBudget = 1000;
+      topupBudget = 500;
+    };
 
     home.activation.memoryEvalSync =
       lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ] ''

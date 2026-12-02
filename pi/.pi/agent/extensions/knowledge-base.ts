@@ -1,5 +1,5 @@
 // knowledge-base — Pi extension
-// Deterministic keyword matching against ~/llm-wiki/INDEX.md.
+// Deterministic keyword matching against <wiki>/INDEX.md (default ~/llm-wiki).
 // Instead of injecting the full INDEX every turn, parses entries into a lookup
 // table and injects only entries whose keywords match the user's prompt.
 // Falls back to SYSTEM.md instruction for oblique references.
@@ -16,8 +16,36 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+// Optional ~/.config/knowledge-base/config.json: { wikiPath?: string, autoPush?: boolean }.
+// Missing or unparsable: the wiki is $HOME/llm-wiki and auto-push is on.
+const knowledgeBaseConfigPath = (): string =>
+  join(homedir(), ".config", "knowledge-base", "config.json");
+
+function readKnowledgeBaseConfig(): { wikiPath?: string; autoPush?: boolean } {
+  try {
+    const raw = JSON.parse(readFileSync(knowledgeBaseConfigPath(), "utf8")) as Record<string, unknown> | null;
+    return {
+      wikiPath: typeof raw?.wikiPath === "string" && raw.wikiPath !== "" ? raw.wikiPath : undefined,
+      autoPush: typeof raw?.autoPush === "boolean" ? raw.autoPush : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
 // Resolved lazily so tests can point HOME at a temp dir.
-const wikiPath = (): string => join(process.env.HOME ?? "", "llm-wiki");
+const wikiPath = (): string => {
+  const home = process.env.HOME ?? "";
+  const configured = readKnowledgeBaseConfig().wikiPath;
+  if (configured === undefined) return join(home, "llm-wiki");
+  return configured.startsWith("~/") ? join(home, configured.slice(2)) : configured;
+};
+// How the wiki is named in injected text: ~/... below the home directory.
+const wikiDisplay = (): string => {
+  const home = process.env.HOME ?? "";
+  const p = wikiPath();
+  return home !== "" && p.startsWith(home + "/") ? "~/" + p.slice(home.length + 1) : p;
+};
 const indexPath = (): string => join(wikiPath(), "INDEX.md");
 // Same file memory.ts reads.
 const clientConfigPath = (): string => join(homedir(), ".config", "memory-gateway", "client.json");
@@ -156,7 +184,7 @@ function formatMatches(matches: WikiEntry[]): string {
   if (matches.length === 0) return "";
 
   const lines: string[] = [
-    "## Knowledge Base (~/llm-wiki)",
+    `## Knowledge Base (${wikiDisplay()})`,
     "",
     "Relevant notes for this context (use `read` to load full content):",
     "",
@@ -319,6 +347,7 @@ export default function (pi: ExtensionAPI): void {
   });
 
   pi.on("agent_settled", async (_event: AgentSettledEvent, _ctx) => {
+    if (readKnowledgeBaseConfig().autoPush === false) return;
     try {
       const status = await pi.exec("git", ["status", "--porcelain"], {
         cwd: wikiPath(),

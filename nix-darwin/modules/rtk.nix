@@ -1,4 +1,6 @@
-{ config, lib, inputs, ... }:
+# Takes the flake inputs; the pi aspect applies it, so inputs is no module argument.
+inputs:
+{ config, lib, ... }:
 
 let
   cfg = config.programs.rtk;

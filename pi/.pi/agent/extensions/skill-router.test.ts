@@ -1651,6 +1651,22 @@ describe("kevThenRules decider fallback", () => {
     assert.ok(warns.length <= 1, `warned ${warns.length} times`);
   });
 
+  it("with no decider/default model, runs the rules at once without waiting for timeoutMs", async () => {
+    const hits = new Map([["git-commit", 0.75]]);
+    let classifyCalls = 0;
+    const registry = {
+      ...unregisteredRegistry(),
+      classify: async () => { classifyCalls++; return new Promise<any>(() => {}); },
+    };
+    const start = Date.now();
+    let r: any;
+    await warnings(async () => { r = await kevThenRules(hits, loadCatalog(), "state", new Set(), makeCfg({ timeoutMs: 60_000 }), registry); });
+    assert.equal(r.kevStatus, "failed");
+    assert.ok(r.toInject.some((s: any) => s.name === "git-commit"));
+    assert.equal(classifyCalls, 0, "no classify call");
+    assert.ok(Date.now() - start < 1000, "did not wait for timeoutMs");
+  });
+
   it("falls back to rules within timeoutMs when the decider is unreachable", async () => {
     const hits = new Map([["git-commit", 0.75]]);
     const registry = fakeRegistry(() => 0.9, () => new Promise(() => {}));

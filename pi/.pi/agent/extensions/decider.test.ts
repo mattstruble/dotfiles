@@ -99,6 +99,19 @@ describe("config", () => {
     assert.equal(l.warnings.length, 1);
   });
 
+  it("enabled: false disables the provider without a warning", () => {
+    const l = parseConfig({ ...DEFAULT_CONFIG, enabled: false });
+    assert.equal(l.disabled, true);
+    assert.deepEqual(l.warnings, []);
+  });
+
+  it("enabled: true keeps the provider on; a non-boolean warns and keeps it on", () => {
+    assert.equal(parseConfig({ enabled: true }).disabled, false);
+    const l = parseConfig({ enabled: "no" });
+    assert.equal(l.disabled, false);
+    assert.equal(l.warnings.length, 1);
+  });
+
   it("plain http to a non-loopback host disables the provider", () => {
     const l = parseConfig({ url: "http://example.com:8008" });
     assert.equal(l.disabled, true);

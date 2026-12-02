@@ -52,7 +52,8 @@ and their own dotfile repositories.
 filtered by the local [Kev Decision Server](#kev-decision-server), and replaces `skill-enforcer.ts`. How it chooses
 skills, every configuration option, and the tests are in
 [`pi/.pi/agent/extensions/skill-router.md`](pi/.pi/agent/extensions/skill-router.md). To roll back, set
-`"mode": "off"` in `pi/.pi/agent/skill-router.json` and restart Pi.
+`programs.pi-extensions.skill-router.settings = { mode = "off"; };` (the default is `pi/.pi/agent/skill-router.json`),
+rebuild, and restart Pi.
 
 ## Kev Decision Server
 
@@ -116,7 +117,9 @@ packages. PyPI and Hugging Face Hub access is needed on first rebuild.
 
 ### decider.json
 
-`pi/.pi/agent/decider.json` (linked to `~/.pi/agent/decider.json`) configures the `decider.ts` extension, which
+`~/.pi/agent/decider.json`, rendered by the pi module from `programs.pi-extensions.decider.settings` (default: the
+contents of `pi/.pi/agent/decider.json`; editing the checked-in file needs a rebuild and a Pi restart, and a host that
+sets the option ignores the file), configures the `decider.ts` extension, which
 registers the decider as the Pi decision model `decider/default`. Other extensions and codemode `models.classify`
 call it by that name on every host; the real model name goes only into the request body. A missing file gives the
 defaults below.
@@ -126,7 +129,11 @@ defaults below.
 | `url` | `http://127.0.0.1:8008` | Decider base URL. Plain http only for loopback hosts; the extension does not register otherwise. |
 | `path` | `/v1/systemone` | Request path. |
 | `model` | `kev-latest` | Model name sent in the request body. |
-| `apiKeyCommand` | `null` | Shell command that prints a bearer token, e.g. `example-cli token`. Cached 5 min. `null` sends no `Authorization` header. |
+| `apiKeyCommand` | `null` | Shell command that prints a bearer token. Cached 5 min. `null` sends no `Authorization` header. |
 | `timeoutMs` | `5000` | Total time per request. One attempt, no retries. |
+| `enabled` | (absent: on) | `false` registers no model. The module writes it when `programs.pi-extensions.decider.enable = false` (no decision server): skill-router then uses its rules at once, with no per-turn wait, and `session-name.json` drops `decider/default` from `renameModels`. |
+
+`programs.pi-extensions.web-search.{searxngBaseUrl, extractorBaseUrl, extractorKind, allowHttpBaseUrls}` add the
+matching keys to `web-search.json` when set (`firecrawlBaseUrl` or `crawl4aiBaseUrl` for the extractor).
 
 Only `bool` questions are supported. On failure `classify` returns a result with `stopReason` `error` (or `aborted`).
