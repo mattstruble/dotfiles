@@ -22,6 +22,18 @@
 # characters collapsed to '-'. If that basename is already claimed by a different
 # repo, the prefix is qualified with the path under $HOME so two repos never
 # silently share one tracker.
+#
+# Server: bd_store expects a local Dolt server on 127.0.0.1:$BEADS_DOLT_PORT
+# (default 3308), reached as root with an empty password. On macOS the
+# beads-server module runs it under launchd. In a Linux sandbox pod the
+# entrypoint starts the same server on the pod's own 127.0.0.1, with its data
+# on the workspace volume, so host, port and credentials stay valid. The server
+# command line and the activation step that writes
+# ~/.beads/shared-server/dolt-server.port are in
+# nix-darwin/modules/beads-dolt.nix. Set
+# BEADS_SERVER_DATA to $DATA_DIR when it is not ~/.local/share/beads-dolt.
+# launchctl runs only on macOS; elsewhere restart_server only waits for the
+# server. BEADS_STORE_OS overrides `uname -s` for tests.
 set -euo pipefail
 
 store_root="${BEADS_STORE_ROOT:-$HOME/.local/share/beads}"
@@ -91,7 +103,9 @@ server_has_db() {
 }
 
 restart_server() {
-  launchctl kickstart -k "gui/$(id -u)/$service_label" 2>/dev/null || true
+  if [ "${BEADS_STORE_OS:-$(uname -s)}" = Darwin ]; then
+    launchctl kickstart -k "gui/$(id -u)/$service_label" 2>/dev/null || true
+  fi
   # The listener takes a moment to come back; without this the first bd call
   # after a restart fails with a connection error.
   for _ in 1 2 3 4 5 6 7 8 9 10; do
