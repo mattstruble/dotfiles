@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import Config
+from ..scope import DEFAULT_OWNER_USER, GLOBAL_SCOPE, scope_name
 from ..usage import UsageRecordingClient
 from .base import IngestItem, Memory, SourceRecord, count_tokens
 
@@ -26,8 +27,10 @@ os.environ["EMBEDDING_DIM"] = str(EMBED_DIM)
 
 log = logging.getLogger(__name__)
 
-GLOBAL_GROUP = "global"
+GLOBAL_GROUP = GLOBAL_SCOPE
 FORGET_TOP_K = 5
+# newest episodes of a fact inspected for sandbox provenance
+PROVENANCE_EPISODE_LIMIT = 10
 FORGET_TOOL_NAME = "report_matches"
 FORGET_SYSTEM = (
     "You decide which stored facts a user wants to forget. Given the claim to forget and "
@@ -46,6 +49,8 @@ FORGET_TOOL = {
     },
 }
 NODE_PREFIX = "node:"
+# episodes written by a sandbox carry source_description "sandbox:<session>"
+SANDBOX_DESCRIPTION = "sandbox:"
 ENTITY_BUDGET_SHARE = 0.4  # of the recall budget, across all entities
 ENTITY_CAP_TOKENS = 300  # summary + facts, per entity
 ENTITY_FACT_TOKENS = 250
@@ -90,15 +95,32 @@ STALE_PLAN_DAYS = 14
 NEAR_DUP_JACCARD = 0.8
 
 
-def group_id_for(project: str | None) -> str:
-    if not project:
-        return GLOBAL_GROUP
-    return re.sub(r"[^A-Za-z0-9_-]", "_", project)
+def group_id_for(
+    project: str | None, user: str | None = None, owner: str = DEFAULT_OWNER_USER
+) -> str:
+    """The owner's groups are the bare project name and ``global``; see `scope_name`."""
+    return scope_name(user, project, owner)
 
 
-def recall_group_ids(project: str | None) -> list[str]:
-    group = group_id_for(project)
-    return [GLOBAL_GROUP] if group == GLOBAL_GROUP else [group, GLOBAL_GROUP]
+def _scope(strict_project: bool, user: str | None = None) -> dict:
+    """Search kwargs; empty unless strict or user-bound so the default call shape is unchanged."""
+    out: dict = {"strict_project": True} if strict_project else {}
+    if user is not None:
+        out["user"] = user
+    return out
+
+
+def recall_group_ids(
+    project: str | None, strict: bool = False, user: str | None = None,
+    owner: str = DEFAULT_OWNER_USER,
+) -> list[str]:
+    """Groups to search: project + the user's global group, or the project's own group
+    when `strict`."""
+    group = group_id_for(project, user, owner)
+    global_group = group_id_for(None, user, owner)
+    if group == global_group:
+        return [global_group]
+    return [group] if strict else [group, global_group]
 
 
 def current_only_filters() -> Any:
@@ -302,6 +324,8 @@ async def _cancel_and_wait(tasks: list[asyncio.Future[Any]]) -> None:
 
 class GraphitiArm:
     name = "graphiti"
+    # ingest writes only to the item's own project (its per-project group_id)
+    project_scoped_ingest = True
 
     def __init__(
         self,
@@ -369,39 +393,50 @@ class GraphitiArm:
             await self._graphiti.add_episode(
                 name=f"{item.source}:{item.session_id}:{ts.isoformat()}",
                 episode_body=item.text,
-                source_description=item.source,
+                source_description=(
+                    f"{SANDBOX_DESCRIPTION}{item.session_id}"
+                    if item.origin == "sandbox"
+                    else item.source
+                ),
                 reference_time=ts,
                 source=EpisodeType.text,
-                group_id=group_id_for(item.project),
+                group_id=group_id_for(item.project, item.user, self.config.owner_user),
             )
 
     async def _search(
-        self, project: str | None, query: str, limit: int, center_node_uuid: str | None = None
+        self, project: str | None, query: str, limit: int, center_node_uuid: str | None = None,
+        strict_project: bool = False, user: str | None = None,
     ) -> list[Any]:
         return await self._graphiti.search(
             query,
             center_node_uuid=center_node_uuid,
-            group_ids=recall_group_ids(project),
+            group_ids=recall_group_ids(project, strict_project, user, self.config.owner_user),
             num_results=limit,
             search_filter=current_only_filters(),
         )
 
-    async def _search_nodes(self, project: str | None, name: str, limit: int = 5) -> list[Any]:
+    async def _search_nodes(
+        self, project: str | None, name: str, limit: int = 5, strict_project: bool = False,
+        user: str | None = None,
+    ) -> list[Any]:
         from graphiti_core.search.search_config_recipes import NODE_HYBRID_SEARCH_RRF
 
         res = await self._graphiti.search_(
             name,
             config=NODE_HYBRID_SEARCH_RRF.model_copy(update={"limit": limit}),
-            group_ids=recall_group_ids(project),
+            group_ids=recall_group_ids(project, strict_project, user, self.config.owner_user),
         )
         return res.nodes
 
-    async def _find_node(self, project: str | None, name: str) -> Any | None:
+    async def _find_node(
+        self, project: str | None, name: str, strict_project: bool = False,
+        user: str | None = None,
+    ) -> Any | None:
         """Best EntityNode for `name`: exact name match, else the first hit whose name
         contains the entity (or vice versa) as whole words. Substrings of a word do not
         count (a short name inside a longer id, git vs GitHub); unrelated vector neighbours are dropped."""
         want = _name_words(name)
-        nodes = await self._search_nodes(project, name)
+        nodes = await self._search_nodes(project, name, **_scope(strict_project, user))
         for n in nodes:
             if _name_words(n.name) == want:
                 return n
@@ -411,13 +446,17 @@ class GraphitiArm:
                 return n
         return None
 
-    async def _fetch_entity(self, project: str | None, name: str) -> tuple[Any, list[Any]] | None:
+    async def _fetch_entity(
+        self, project: str | None, name: str, strict_project: bool = False,
+        user: str | None = None,
+    ) -> tuple[Any, list[Any]] | None:
         """(node, centred edges) for one entity, or None when the graph has no such node."""
-        node = await self._find_node(project, name)
+        node = await self._find_node(project, name, **_scope(strict_project, user))
         if node is None:
             return None
         return node, await self._search(
-            project, name, ENTITY_FACT_CANDIDATES, center_node_uuid=node.uuid
+            project, name, ENTITY_FACT_CANDIDATES, center_node_uuid=node.uuid,
+            **_scope(strict_project, user),
         )
 
     @staticmethod
@@ -548,12 +587,17 @@ class GraphitiArm:
         query: str,
         budget_tokens: int,
         entities: list[str] | None = None,
+        strict_project: bool = False,
+        user: str | None = None,
     ) -> list[Memory]:
         entities = entities or []
-        tasks = [asyncio.ensure_future(self._fetch_entity(project, n)) for n in entities]
+        tasks = [
+            asyncio.ensure_future(self._fetch_entity(project, n, **_scope(strict_project, user)))
+            for n in entities
+        ]
         try:
             fetched, main = await asyncio.gather(
-                self._collect_entities(entities, tasks), self._search(project, query, MAIN_FACT_CANDIDATES)
+                self._collect_entities(entities, tasks), self._search(project, query, MAIN_FACT_CANDIDATES, **_scope(strict_project, user)),
             )
         finally:  # no-op once finished; stops lookups if the main search fails
             await _cancel_and_wait(tasks)
@@ -597,11 +641,16 @@ class GraphitiArm:
                 return [i for i in raw if isinstance(i, int) and not isinstance(i, bool)]
         raise RuntimeError("forget confirmation returned no usable tool output")
 
-    async def forget(self, project: str | None, text: str, reason: str) -> list[str]:
+    async def forget(
+        self, project: str | None, text: str, reason: str, strict_project: bool = False
+    ) -> list[str]:
+        """`strict_project` searches only the project's own group, not the global one."""
         now = datetime.now(timezone.utc)
         ids: list[str] = []
         async with self._lock:
-            candidates = (await self._search(project, text, FORGET_TOP_K))[:FORGET_TOP_K]
+            candidates = (
+                await self._search(project, text, FORGET_TOP_K, strict_project=strict_project)
+            )[:FORGET_TOP_K]
             if not candidates:
                 return ids
             # A failing judge raises here, before anything is invalidated.
@@ -639,13 +688,14 @@ class GraphitiArm:
         return restored
 
     async def history(
-        self, project: str | None, query: str, budget_tokens: int
+        self, project: str | None, query: str, budget_tokens: int,
+        strict_project: bool = False, user: str | None = None,
     ) -> list[Memory]:
         edges: dict[str, Any] = {}
         for f in superseded_filters():
             for edge in await self._graphiti.search(
                 query,
-                group_ids=recall_group_ids(project),
+                group_ids=recall_group_ids(project, strict_project, user, self.config.owner_user),
                 num_results=20,
                 search_filter=f,
             ):
@@ -694,6 +744,40 @@ class GraphitiArm:
                 memory_id=ref, source_ref=ref, text=node.summary, ts=node.created_at
             )
         return None
+
+    async def provenance(self, memories: list[Memory]) -> dict[str, str]:
+        """Memory id -> sandbox session of the newest sandbox episode the fact came from.
+        Fact memories carry their group as source_ref, so one graph is read per fact. Only
+        the episode list of the edge and the description and time of its newest episodes
+        are read, never an episode's content."""
+
+        async def one(m: Memory) -> tuple[str, str] | None:
+            if m.id.startswith(NODE_PREFIX) or not m.source_ref:
+                return None
+            driver = self._graphiti.driver.clone(m.source_ref)
+            try:
+                rows, _, _ = await driver.execute_query(
+                    "MATCH ()-[e:RELATES_TO {uuid: $uuid}]->() RETURN e.episodes AS episodes",
+                    uuid=m.id, routing_="r",
+                )
+                episodes = list(rows[0]["episodes"] or []) if rows else []
+                if not episodes:
+                    return None
+                rows, _, _ = await driver.execute_query(
+                    "MATCH (n:Episodic) WHERE n.uuid IN $uuids "
+                    "RETURN n.source_description AS description "
+                    "ORDER BY n.valid_at DESC LIMIT $limit",
+                    uuids=episodes, limit=PROVENANCE_EPISODE_LIMIT, routing_="r",
+                )
+            except Exception:  # noqa: BLE001 - unlabelled, not an error
+                return None
+            for row in rows:
+                desc = row["description"] or ""
+                if desc.startswith(SANDBOX_DESCRIPTION):
+                    return m.id, desc[len(SANDBOX_DESCRIPTION):]
+            return None
+
+        return dict(r for r in await asyncio.gather(*(one(m) for m in memories)) if r)
 
     async def source(self, memory_id: str) -> SourceRecord | None:
         from graphiti_core.edges import EntityEdge

@@ -3,10 +3,11 @@ import time
 from datetime import datetime, timezone
 
 import httpx
+import pytest
 import respx
 
 from memory_gateway.arms import REGISTRY, load_arm
-from memory_gateway.arms.base import IngestItem
+from memory_gateway.arms.base import IngestItem, Memory
 from memory_gateway.arms.cognee import CogneeArm, dataset_name
 from memory_gateway.config import Config
 
@@ -48,9 +49,16 @@ def test_registry_and_dataset_names(tmp_path):
     assert "cognee" in REGISTRY
     assert isinstance(load_arm("cognee", Config(), tmp_path), CogneeArm)
     assert dataset_name(None) == "global"
-    assert dataset_name("a/b c:d") == "project_a_b_c_d"
-    assert dataset_name("ml.aip-bot") == "project_ml_aip-bot"
-    assert dataset_name("a b.c") == "project_a_b_c"
+    assert dataset_name("ml-demo_bot") == "project_ml-demo_bot"
+    assert dataset_name("p", "owner") == "project_p"
+    assert dataset_name("p", "alice") == "user__alice__project_p"
+    assert dataset_name(None, "alice") == "user__alice__global"
+    # the owner keeps the sanitised names it always had
+    assert dataset_name("ml.demo-bot") == "project_ml_demo-bot"
+    assert dataset_name("a/b c:d", "owner") == "project_a_b_c_d"
+    for bad in ("a/b c:d", "ml.demo-bot", "global"):
+        with pytest.raises(ValueError):
+            dataset_name(bad, "alice")
 
 
 @respx.mock
@@ -201,6 +209,42 @@ async def test_chunk_cache_is_lru_capped(tmp_path):
 
 
 @respx.mock
+async def test_strict_project_recall_never_searches_the_global_dataset(tmp_path):
+    mock_pipeline()
+    route = search_by_ds({
+        "id-glob": [{"dataset_id": "id-glob", "search_result": [chunk("g1", "global fact")]}],
+        "id-proj": [{"dataset_id": "id-proj", "search_result": [chunk("p1", "proj fact")]}],
+    })
+
+    mems = await arm(tmp_path).recall("proj", "q", 1000, strict_project=True)
+
+    assert [json.loads(c.request.content)["dataset_ids"] for c in route.calls] == [["id-proj"]]
+    assert [m.id for m in mems] == ["p1"]
+
+
+@respx.mock
+async def test_user_datasets_are_qualified_for_ingest_and_recall(tmp_path):
+    add, _ = mock_pipeline()
+    await arm(tmp_path).ingest(item(user="alice"))
+    await arm(tmp_path).ingest(item(user="owner"))
+    assert [c.request.content.count(b"user__alice__project_proj") for c in add.calls] == [1, 0]
+    assert b'name="datasetName"\r\n\r\nproject_proj' in add.calls[1].request.content
+
+    respx.get(f"{URL}/api/v1/datasets").mock(return_value=httpx.Response(200, json=[
+        *DS,
+        {"id": "a-proj", "name": "user__alice__project_proj"},
+        {"id": "a-glob", "name": "user__alice__global"},
+    ]))
+    route = respx.post(f"{URL}/api/v1/search").mock(return_value=httpx.Response(200, json=[]))
+
+    await arm(tmp_path).recall("proj", "q", 100, user="alice")
+
+    assert [json.loads(c.request.content)["dataset_ids"] for c in route.calls] == [
+        ["a-proj"], ["a-glob"]
+    ]
+
+
+@respx.mock
 async def test_recall_skips_missing_datasets(tmp_path):
     respx.get(f"{URL}/api/v1/datasets").mock(
         return_value=httpx.Response(200, json=[{"id": "id-glob", "name": "global"}])
@@ -297,3 +341,17 @@ async def test_poll_gives_up_at_deadline(tmp_path):
     await a.settle()
 
     assert a._pending["project_proj"] == 1
+
+
+@respx.mock
+async def test_sandbox_documents_are_named_after_their_session_and_recalled_with_it(tmp_path):
+    add, _ = mock_pipeline()
+    a = arm(tmp_path)
+
+    await a.ingest(item(session_id="sbx:9", origin="sandbox", doc_id="sbx:9:d"))
+
+    body = add.calls[0].request.content.decode()
+    name = "sandbox:sbx:9:session@20250102T000000Z#2cf24dba"
+    assert f'filename="{name}.txt"' in body
+    mems = [Memory("c1", "t", 1, None, "cognee", name), Memory("c2", "t", 1, None, "cognee", "session:s1@20250102T000000Z#2cf24dba")]
+    assert await a.provenance(mems) == {"c1": "sbx:9"}

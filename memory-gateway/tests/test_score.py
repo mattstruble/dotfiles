@@ -85,6 +85,28 @@ async def test_stale_gate_recall_error_fails_arm():
     assert res["a"]["errors"] == 1 and not res["a"]["pass"]
 
 
+@respx.mock
+async def test_stale_gate_sends_bearer_only_when_configured(tmp_path, monkeypatch):
+    monkeypatch.delenv("MEMORY_GATEWAY_TOKEN", raising=False)
+    monkeypatch.delenv("MEMORY_GATEWAY_TOKEN_FILE", raising=False)
+    health = respx.get(f"{GW}/health").mock(return_value=httpx.Response(200, json={"arms": {"a": "ok"}}))
+    recall = respx.post(f"{GW}/recall").mock(return_value=httpx.Response(200, json={"results": {"a": []}, "errors": {}}))
+    await score.stale_gate(GW, FakeJudge(), PAIRS[:1])
+    assert "authorization" not in health.calls[0].request.headers
+    assert "authorization" not in recall.calls[0].request.headers
+
+    tf = tmp_path / "tok"
+    tf.write_text("file-tok\n")
+    await score.stale_gate(GW, FakeJudge(), PAIRS[:1], token_file=str(tf))
+    assert health.calls[-1].request.headers["authorization"] == "Bearer file-tok"
+    assert recall.calls[-1].request.headers["authorization"] == "Bearer file-tok"
+
+    monkeypatch.setenv("MEMORY_GATEWAY_TOKEN", "env-tok")
+    respx.post(f"{GW}/history").mock(return_value=httpx.Response(200, json={"results": {"a": []}, "errors": {}}))
+    await score.lineage(GW, FakeJudge(), PAIRS[:1])
+    assert health.calls[-1].request.headers["authorization"] == "Bearer env-tok"
+
+
 def write_session(sessions, wiki):
     d = sessions / "proj"
     d.mkdir(parents=True)

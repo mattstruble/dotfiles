@@ -139,3 +139,22 @@ def test_progress_db_migrates_legacy_rows_as_all(eval_env):
     old.close()
     db = seed._progress_db()
     assert db.execute("SELECT doc_id, commit_ref, arms FROM sent").fetchall() == [("d", "c", "all")]
+
+
+@respx.mock
+def test_bearer_token_sent_from_env_or_file_else_no_header(wiki, tmp_path, monkeypatch):
+    monkeypatch.delenv("MEMORY_GATEWAY_TOKEN", raising=False)
+    monkeypatch.delenv("MEMORY_GATEWAY_TOKEN_FILE", raising=False)
+    route = respx.post(f"{GW}/ingest").mock(return_value=httpx.Response(202, json={}))
+    seed.run(GW, wiki, [], None, 1, False)
+    assert "authorization" not in route.calls[0].request.headers
+
+    monkeypatch.setenv("MEMORY_GATEWAY_TOKEN", "env-tok")
+    seed.run(GW, wiki, [], None, 1, False, arms=["x"])
+    assert route.calls[-1].request.headers["authorization"] == "Bearer env-tok"
+
+    monkeypatch.delenv("MEMORY_GATEWAY_TOKEN")
+    tf = tmp_path / "tok"
+    tf.write_text("file-tok\n")
+    seed.run(GW, wiki, [], None, 1, False, arms=["y"], token_file=str(tf))
+    assert route.calls[-1].request.headers["authorization"] == "Bearer file-tok"

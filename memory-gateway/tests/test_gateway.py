@@ -1,8 +1,10 @@
 import asyncio
 import json
+import sqlite3
 from datetime import datetime, timezone
 
 import httpx
+import pytest
 
 from memory_gateway import arms
 from memory_gateway.arms.base import Memory, SourceRecord
@@ -103,6 +105,16 @@ def test_delivery_abandoned_after_24h(tmp_path):
     q._db.execute("UPDATE items SET created = created - 90000")
     q.mark_failed_attempt(1, "a", "boom")
     assert (q.depth(), q.failed()) == (0, 1)
+
+
+def test_failed_enqueue_rolls_back_and_leaves_no_open_transaction(tmp_path):
+    q = DurableQueue(tmp_path / "q.sqlite")
+    with pytest.raises(sqlite3.IntegrityError):
+        q.enqueue(make_item(), ["a", "a"])
+    assert not q._db.in_transaction
+    assert q._db.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
+    q.enqueue(make_item(), ["a"])
+    assert q.depth() == 1
 
 
 async def test_recall_enforces_budget_reports_timeouts_and_logs(config, tmp_path):

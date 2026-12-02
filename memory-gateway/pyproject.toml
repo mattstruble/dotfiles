@@ -23,6 +23,12 @@ memory-gateway = "memory_gateway.server:main"
 [dependency-groups]
 dev = ["pytest", "pytest-asyncio", "respx"]
 
+# Pin public PyPI ahead of any user-level extra-index-url so the lock never
+# records a private registry.
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

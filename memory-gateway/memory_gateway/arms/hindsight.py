@@ -59,6 +59,8 @@ def _q(x) -> str:
 
 class HindsightArm:
     name = "hindsight"
+    # No project_scoped_ingest and no strict_project: sandbox principals skip this arm
+    # (unverified, not deployed). It also has no per-user scoping; it serves the owner only.
 
     def __init__(
         self,
@@ -142,7 +144,7 @@ class HindsightArm:
             "query": query,
             "max_tokens": max_tokens,
             "prefer_observations": prefer_observations,
-            "tags_match": "any",
+            "tags_match": "any",  # also matches untagged (global) memories
         }
         if project:
             payload["tags"] = [f"project:{project}"]
@@ -191,7 +193,7 @@ class HindsightArm:
         return verdict
 
     async def recall(
-        self, project: str | None, query: str, budget_tokens: int
+        self, project: str | None, query: str, budget_tokens: int,
     ) -> list[Memory]:
         out: list[Memory] = []
         used = 0
@@ -224,7 +226,9 @@ class HindsightArm:
             )
         return out
 
-    async def forget(self, project: str | None, text: str, reason: str) -> list[str]:
+    async def forget(
+        self, project: str | None, text: str, reason: str, strict_project: bool = False
+    ) -> list[str]:
         targets: list[str] = []
         for res in (await self._recall(project, text, 4096))[:5]:
             # observations are derived and cannot be curated; invalidate their source facts
@@ -340,7 +344,7 @@ class HindsightArm:
         return flags
 
     async def history(
-        self, project: str | None, query: str, budget_tokens: int
+        self, project: str | None, query: str, budget_tokens: int,
     ) -> list[Memory]:
         found: dict[str, Memory] = {}
 

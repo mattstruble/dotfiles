@@ -19,6 +19,7 @@ from typing import Protocol
 import httpx
 
 from . import eval_dir, mine
+from ..client_auth import auth_headers
 from ..arms.base import count_tokens
 from ..config import Config, load_config
 
@@ -155,9 +156,9 @@ def _jsonl(path: Path) -> list[dict]:
     return rows
 
 
-async def stale_gate(gateway_url: str, judge, pairs: list[dict] | None = None) -> dict:
+async def stale_gate(gateway_url: str, judge, pairs: list[dict] | None = None, token_file: str | None = None) -> dict:
     pairs = pairs if pairs is not None else _jsonl(eval_dir() / "supersession_pairs.jsonl")
-    async with httpx.AsyncClient(base_url=gateway_url, timeout=120) as http:
+    async with httpx.AsyncClient(base_url=gateway_url, timeout=120, headers=auth_headers(token_file)) as http:
         arms = list((await http.get("/health")).json().get("arms", {}))
         out: dict[str, dict] = {a: {"leak_ids": [], "current": 0, "errors": 0, "pairs": len(pairs)} for a in arms}
         for arm in arms:
@@ -234,12 +235,12 @@ async def _replaced(http, judge, arm: str, p: dict) -> bool:
     return bool(v.get("stated"))
 
 
-async def lineage(gateway_url: str, judge, pairs: list[dict] | None = None) -> dict:
+async def lineage(gateway_url: str, judge, pairs: list[dict] | None = None, token_file: str | None = None) -> dict:
     pairs = pairs if pairs is not None else _jsonl(eval_dir() / "supersession_pairs.jsonl")
     sample = _sample_pairs(pairs)
     n = len(sample)
     res = {}
-    async with httpx.AsyncClient(base_url=gateway_url, timeout=120) as http:
+    async with httpx.AsyncClient(base_url=gateway_url, timeout=120, headers=auth_headers(token_file)) as http:
         arms = list((await http.get("/health")).json().get("arms", {}))
         for arm in arms:
             d = {"traced": 0, "replaced_found": 0, "errors": 0}
@@ -517,9 +518,9 @@ def render(res: dict) -> str:
     return "\n".join(L) + "\n"
 
 
-async def report(config: Config, gateway_url: str, judge, sessions: Path, wiki: Path) -> dict:
-    stale = await stale_gate(gateway_url, judge)
-    lin = await lineage(gateway_url, judge)
+async def report(config: Config, gateway_url: str, judge, sessions: Path, wiki: Path, token_file: str | None = None) -> dict:
+    stale = await stale_gate(gateway_url, judge, token_file=token_file)
+    lin = await lineage(gateway_url, judge, token_file=token_file)
     rel = await relevance(judge, sessions, wiki, config.state_path / "recall-log.jsonl", arms=list(stale))
     costs = cost(config.state_path, judge.spend() if hasattr(judge, "spend") else None)
     res = {"stale_gate": stale, "lineage": lin, "relevance": rel, "cost": costs,
@@ -536,6 +537,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--gateway")
     p.add_argument("--wiki")
     p.add_argument("--sessions", default="~/.pi/agent/sessions")
+    p.add_argument("--token-file", help="file holding the bearer token (env MEMORY_GATEWAY_TOKEN takes precedence)")
     a = p.parse_args(argv)
     cfg = load_config()
     url = a.gateway or f"http://{cfg.host}:{cfg.port}"
@@ -546,13 +548,13 @@ def main(argv: list[str] | None = None) -> None:
         return
     judge = make_judge(cfg)
     if a.command == "stale-gate":
-        out = asyncio.run(stale_gate(url, judge))
+        out = asyncio.run(stale_gate(url, judge, token_file=a.token_file))
     elif a.command == "lineage":
-        out = asyncio.run(lineage(url, judge))
+        out = asyncio.run(lineage(url, judge, token_file=a.token_file))
     elif a.command == "relevance":
         out = asyncio.run(relevance(judge, sessions, wiki, cfg.state_path / "recall-log.jsonl"))
     else:
-        out = asyncio.run(report(cfg, url, judge, sessions, wiki))
+        out = asyncio.run(report(cfg, url, judge, sessions, wiki, a.token_file))
         print(render(out))
         return
     print(json.dumps(out, indent=2))

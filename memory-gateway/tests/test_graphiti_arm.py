@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from memory_gateway.arms import graphiti as graphiti_mod
-from memory_gateway.arms.base import IngestItem, count_tokens
+from memory_gateway.arms.base import IngestItem, Memory, count_tokens
 from memory_gateway.arms.graphiti import (
     GraphitiArm,
     _FactCollector,
@@ -56,13 +56,50 @@ def test_group_id_mapping():
     assert group_id_for(None) == "global"
 
 
-def test_group_id_sanitised():
-    assert group_id_for("ml.aip-bot") == "ml_aip-bot"
-    assert group_id_for("a/b c") == "a_b_c"
-    assert group_id_for("café") == "caf_"
-    assert recall_group_ids("ml.aip-bot") == ["ml_aip-bot", "global"]
+@pytest.mark.parametrize(
+    "project,group",
+    [("ml.demo-bot", "ml_demo-bot"), ("a/b c", "a_b_c"), ("ml.agent", "ml_agent"), ("café", "caf_")],
+)
+def test_owner_group_keeps_the_sanitised_name(project, group):
+    """Owner groups predate the user binding: non-canonical names map as they always did."""
+    assert group_id_for(project) == group
+    assert group_id_for(project, "owner") == group
+    assert recall_group_ids(project) == [group, "global"]
+
+
+@pytest.mark.parametrize("project", ["ml.demo-bot", "a/b c", "café", "global", "user__x__p"])
+def test_other_users_projects_are_rejected_not_sanitised(project):
+    with pytest.raises(ValueError):
+        group_id_for(project, "alice")
+    with pytest.raises(ValueError):
+        recall_group_ids(project, user="alice")
+
+
+def test_recall_group_ids():
     assert recall_group_ids("proj") == ["proj", "global"]
+    assert recall_group_ids("my_proj-2") == ["my_proj-2", "global"]
     assert recall_group_ids(None) == ["global"]
+
+
+def test_strict_recall_group_ids_exclude_global():
+    assert recall_group_ids("proj", strict=True) == ["proj"]
+
+
+def test_owner_groups_keep_their_names_and_other_users_are_qualified():
+    assert group_id_for("proj", "owner") == group_id_for("proj") == "proj"
+    assert group_id_for("proj", "me", owner="me") == "proj"
+    assert group_id_for("proj", "alice") == "user__alice__proj"
+    assert group_id_for(None, "alice") == "user__alice__global"
+    assert recall_group_ids("proj", user="alice") == ["user__alice__proj", "user__alice__global"]
+    assert recall_group_ids("proj", strict=True, user="alice") == ["user__alice__proj"]
+    assert recall_group_ids(None, user="alice") == ["user__alice__global"]
+
+
+def test_user_qualified_groups_cannot_collide():
+    assert group_id_for("_b", "a") == "user__a___b"  # "a_"/"b" would collide; it is rejected
+    for bad in ("a__b", "a_", "a b", ""):
+        with pytest.raises(ValueError):
+            group_id_for("p", bad)
 
 
 def test_current_only_filter():
@@ -120,6 +157,26 @@ async def test_start_creates_db_and_health(config, tmp_path):
     assert any((tmp_path / "graphiti").iterdir())
 
 
+async def test_recall_for_a_user_reads_only_that_users_groups(config, tmp_path):
+    arm = make_arm(config, tmp_path)
+    await arm.start()
+    await add_edge(arm, "proj", "owner proj fact alice")
+    await add_edge(arm, "global", "owner global fact alice")
+    await add_edge(arm, "user__alice__proj", FACT_TEA)
+    await add_edge(arm, "user__alice__global", FACT_VIM)
+    await add_edge(arm, "user__bob__proj", "bob fact alice")
+
+    alice = await arm.recall("proj", "alice", 10_000, user="alice")
+    alice_strict = await arm.recall("proj", "alice", 10_000, user="alice", strict_project=True)
+    owner = await arm.recall("proj", "alice", 10_000)
+    owner_named = await arm.recall("proj", "alice", 10_000, user="owner")
+
+    assert {m.text for m in alice} == {FACT_TEA, FACT_VIM}
+    assert {m.text for m in alice_strict} == {FACT_TEA}
+    assert {m.text for m in owner} == {"owner proj fact alice", "owner global fact alice"}
+    assert {m.text for m in owner_named} == {m.text for m in owner}
+
+
 async def test_recall_scopes_to_project_and_global(config, tmp_path):
     arm = make_arm(config, tmp_path)
     await arm.start()
@@ -175,6 +232,35 @@ async def test_forget_invalidates_without_deleting(config, tmp_path):
     assert await arm.recall("proj", "alex", 10_000) == []
     invalid_at, expired_at = await edge_state(arm, "proj", edge.uuid)
     assert invalid_at and expired_at
+
+
+async def test_strict_forget_searches_only_the_project_group(config, tmp_path):
+    judged = []
+
+    async def judge(text, facts):
+        judged.extend(facts)
+        return list(range(len(facts)))
+
+    arm = make_forget_arm(config, tmp_path, judge)
+    await arm.start()
+    owned = await add_edge(arm, "proj", FACT_ALEX_TEA)
+    global_edge = await add_edge(arm, "global", FACT_ALEX_VIM)
+    seen = []
+    real = arm._graphiti.search
+
+    async def search(*a, **kw):
+        seen.append(kw["group_ids"])
+        return await real(*a, **kw)
+
+    arm._graphiti.search = search
+
+    assert await arm.forget("proj", "alex likes tea", "test", strict_project=True) == [owned.uuid]
+    assert seen == [["proj"]] and judged == [FACT_ALEX_TEA]
+    assert await edge_state(arm, "global", global_edge.uuid) == (None, None)
+
+    seen.clear()
+    await arm.forget("proj", "alex likes vim", "test")
+    assert seen == [["proj", "global"]]
 
 
 async def test_forget_invalidates_only_confirmed_candidates(config, tmp_path):
@@ -941,3 +1027,54 @@ async def test_filters_apply_after_rerank(config, tmp_path):
     # budget still caps the reranked list
     tight = await arm.recall("proj", "q", count_tokens("Alex likes tea"))
     assert [m.id for m in tight] == ["1"]
+
+
+async def test_strict_project_searches_only_the_project_group(config, tmp_path):
+    arm = make_arm(config, tmp_path)
+    await arm.start()
+    seen = []
+
+    async def search(query, group_ids=None, **kw):
+        seen.append(group_ids)
+        return []
+
+    class Res:
+        nodes = []
+
+    async def search_(query, group_ids=None, **kw):
+        seen.append(group_ids)
+        return Res()
+
+    arm._graphiti.search = search
+    arm._graphiti.search_ = search_
+
+    await arm.recall("proj", "q", 1000, entities=["e"], strict_project=True)
+    await arm.history("proj", "q", 1000, strict_project=True)
+    assert seen and all(g == ["proj"] for g in seen)
+
+    seen.clear()
+    await arm.recall("proj", "q", 1000, entities=["e"])
+    assert seen and all(g == ["proj", "global"] for g in seen)
+
+
+async def test_provenance_names_the_sandbox_session_of_a_facts_episodes(config, tmp_path):
+    from graphiti_core.nodes import EpisodicNode, EpisodeType
+
+    arm = make_arm(config, tmp_path)
+    await arm.start()
+    sandboxed = await add_edge(arm, "proj", FACT_TEA)
+    owned = await add_edge(arm, "proj", "Bob likes coffee")
+    unsourced = await add_edge(arm, "proj", "Carol likes juice")
+    driver = arm._graphiti.driver.clone("proj")
+    for edge, desc in [(sandboxed, "sandbox:sbx-7"), (owned, "session")]:
+        ep = EpisodicNode(
+            name="ep", group_id="proj", source=EpisodeType.text, source_description=desc,
+            content="x", valid_at=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        )
+        await ep.save(driver)
+        await driver.execute_query(
+            "MATCH ()-[e:RELATES_TO {uuid: $u}]->() SET e.episodes = $eps", u=edge.uuid, eps=[ep.uuid]
+        )
+    mems = [Memory(e.uuid, e.fact, 1, None, "graphiti", "proj") for e in (sandboxed, owned, unsourced)]
+
+    assert await arm.provenance(mems) == {sandboxed.uuid: "sbx-7"}

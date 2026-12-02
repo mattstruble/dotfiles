@@ -17,6 +17,10 @@ from .queue import DurableQueue
 
 log = logging.getLogger("memory_gateway")
 
+SCOPED_INGEST_SKIP = "arm cannot keep writes inside one project"
+REVOKE_TEXT_MAX = 2000  # chars of an item's text offered to an arm's forget()
+UNLOADED_ARM_SKIP = "arm not loaded; cannot tell whether it keeps writes inside one project"
+
 
 def _memory_json(m: Memory) -> dict:
     d = asdict(m)
@@ -55,6 +59,11 @@ class Gateway:
         self._started: set[str] = set()
         self._start_errors: dict[str, str] = {}
         self._tasks: list[asyncio.Task] = []
+        # item id -> monotonic time of its last failed late supersede (see revoke_items).
+        # Only recorded while a revocation runs and cleared when the last one ends, so it
+        # cannot grow without bound.
+        self._late_failed_at: dict[int, float] = {}
+        self._active_revokes = 0
         self._exclude = [re.compile(p, re.IGNORECASE) for p in config.exclude_patterns]
         self.excluded_total = 0
         if arms is not None:
@@ -118,29 +127,90 @@ class Gateway:
                     self.queue.mark_failed_attempt(item_id, name, f"{type(e).__name__}: {e}")
                 else:
                     self.queue.mark_done(item_id, name)
+                    await self._supersede_if_revoked(name, item_id, item)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - keep the worker alive, retry next poll
                 log.exception("delivery worker for %s hit an error", name)
                 await asyncio.sleep(max(self.poll_interval_s, 0.5))
 
+    async def _supersede_if_revoked(self, name: str, item_id: int, item: IngestItem) -> None:
+        """A revocation that landed while this delivery was in flight found nothing to
+        supersede (the arm did not hold the item yet); do it now that it does."""
+        reason = self.queue.revocation_reason(item_id)
+        if reason is None:
+            return
+        try:
+            await self._forget_item(name, item.project, item.text, reason, strict_project=True)
+            self.queue.confirm_arm(item_id, name)
+        except Exception as e:  # noqa: BLE001 - leave it listed for a retry from review
+            log.warning("late revoke of item %s on %s failed: %s", item_id, name, e)
+            self.queue.unconfirm_arm(item_id, name)
+            # a revoke_items running right now would settle over the unsettle below
+            if self._active_revokes:
+                self._late_failed_at[item_id] = time.monotonic()
+            self.queue.unsettle(item_id)
+
+    async def _forget_item(
+        self, name: str, project: str | None, text: str, reason: str, strict_project: bool = False
+    ) -> list[str]:
+        """`strict_project` limits the arm's search to the project's own items, so text a
+        sandbox wrote cannot supersede facts of the global scope; arms whose `forget` does
+        not take it are called without it."""
+        if name not in self.arms:
+            raise RuntimeError(self.load_errors.get(name, "arm not loaded"))
+        await self._ensure_started(name)
+        kwargs: dict = {}
+        if strict_project and self._takes(self.arms[name], "forget", "strict_project"):
+            kwargs["strict_project"] = True
+        # Arms serialise forget with ingest on one lock, so the call can wait behind a whole
+        # ingest: revocation has its own, longer budget than the query-time arm_timeout_s.
+        return await asyncio.wait_for(
+            self.arms[name].forget(project, text[:REVOKE_TEXT_MAX], reason, **kwargs),
+            self.config.revoke_timeout_s,
+        )
+
     async def _deliver(self, name: str, arm: Arm, item: IngestItem) -> None:
         await self._ensure_started(name)
         await arm.ingest(item)
 
-    def ingest(self, item: IngestItem, arms: list[str] | None = None) -> int:
+    def ingest(
+        self, item: IngestItem, arms: list[str] | None = None, project_scoped: bool = False
+    ) -> int:
+        return self.ingest_checked(item, arms, project_scoped)[0]
+
+    def ingest_checked(
+        self, item: IngestItem, arms: list[str] | None = None, project_scoped: bool = False
+    ) -> tuple[int, dict[str, str]]:
+        """Queue `item`; returns (item id, skipped arm -> reason).
+
+        `project_scoped` (sandbox principals) delivers only to arms that declare
+        `project_scoped_ingest = True`, i.e. whose writes stay inside `item.project`.
+        Arms without the flag (or not loaded) are skipped and journaled as such.
+        """
         targets = self.enabled if arms is None else arms
+        skipped: dict[str, str] = {}
         hit = next((rx for rx in self._exclude if rx.search(item.text)), None)
         if hit is not None:
             targets = []
         else:
             sources = self.config.arm_sources
             targets = [a for a in targets if a not in sources or item.source in sources[a]]
-        item_id = self.queue.enqueue(item, targets)
+            if project_scoped:
+                kept = []
+                for a in targets:
+                    if a not in self.arms:
+                        skipped[a] = UNLOADED_ARM_SKIP
+                    elif getattr(self.arms[a], "project_scoped_ingest", False) is True:
+                        kept.append(a)
+                    else:
+                        skipped[a] = SCOPED_INGEST_SKIP
+                targets = kept
+        item_id = self.queue.enqueue(item, targets, skipped)
         if hit is not None:
             self.excluded_total += 1
             log.info("gateway: excluded item %s (pattern %s)", item_id, hit.pattern)
-        return item_id
+        return item_id, skipped
 
     async def health(self) -> dict:
         async def one(name: str) -> str:
@@ -175,6 +245,7 @@ class Gateway:
     async def recall(
         self, project: str | None, query: str, budget_tokens: int, names: list[str] | None,
         entities: list[str] | None = None, entity_aware: bool = False,
+        strict_project: bool = False, user: str | None = None,
     ) -> dict:
         entities = clean_entities(entities) or None
         if entities is None and entity_aware:
@@ -185,27 +256,43 @@ class Gateway:
                     entities = (await self.entity_extractor.extract(query))[:MAX_ENTITIES] or None
                 except Exception as e:  # noqa: BLE001 - extraction failure means plain recall
                     log.warning("entity extraction failed: %s", e)
-        return await self._query("recall", project, query, budget_tokens, names, entities)
+        return await self._query(
+            "recall", project, query, budget_tokens, names, entities, strict_project, user
+        )
 
     @staticmethod
-    def _takes_entities(arm: Arm, kind: str) -> bool:
+    def _takes(arm: Arm, kind: str, param: str) -> bool:
         method = getattr(arm, kind, None)
         if method is None:
             return False
         try:
-            return "entities" in inspect.signature(method).parameters
+            return param in inspect.signature(method).parameters
         except (TypeError, ValueError):
             return False
 
+    @classmethod
+    def _takes_entities(cls, arm: Arm, kind: str) -> bool:
+        return cls._takes(arm, kind, "entities")
+
     async def history(
-        self, project: str | None, query: str, budget_tokens: int, names: list[str] | None
+        self, project: str | None, query: str, budget_tokens: int, names: list[str] | None,
+        strict_project: bool = False, user: str | None = None,
     ) -> dict:
-        return await self._query("history", project, query, budget_tokens, names)
+        return await self._query(
+            "history", project, query, budget_tokens, names,
+            strict_project=strict_project, user=user,
+        )
 
     async def _query(
         self, kind: str, project: str | None, query: str, budget_tokens: int,
         names: list[str] | None, entities: list[str] | None = None,
+        strict_project: bool = False, user: str | None = None,
     ) -> dict:
+        """`strict_project` limits arms to the project's own items (no global scope, no
+        other projects). Arms that cannot enforce it are not queried and report an error.
+        `user` selects whose scopes are read (None = the owner); an arm that does not take
+        it is not queried for another user."""
+        other_user = user is not None and user != self.config.owner_user
         chosen, errors = self._select(names)
         results: dict[str, list[Memory]] = {}
         latency: dict[str, float] = {}
@@ -218,11 +305,22 @@ class Gateway:
                     errors[name] = "unsupported"
                     return
 
+                if strict_project and not self._takes(self.arms[name], kind, "strict_project"):
+                    errors[name] = "arm cannot enforce a strict project scope"
+                    return
+
+                if other_user and not self._takes(self.arms[name], kind, "user"):
+                    errors[name] = "arm cannot scope reads to a user"
+                    return
+
                 async def call() -> list[Memory]:
                     await self._ensure_started(name)
+                    kwargs: dict = {"strict_project": True} if strict_project else {}
+                    if user is not None and self._takes(self.arms[name], kind, "user"):
+                        kwargs["user"] = user
                     if entities and self._takes_entities(self.arms[name], kind):
-                        return await method(project, query, budget_tokens, entities=entities)
-                    return await method(project, query, budget_tokens)
+                        kwargs["entities"] = entities
+                    return await method(project, query, budget_tokens, **kwargs)
 
                 mems = await asyncio.wait_for(call(), self.config.arm_timeout_s)
                 kept: list[Memory] = []
@@ -232,6 +330,8 @@ class Gateway:
                         continue
                     used += m.tokens
                     kept.append(m)
+                if not strict_project:  # sandbox callers see only their own session
+                    await self._label_sandbox(name, kept)
                 results[name] = kept
             except asyncio.TimeoutError:
                 errors[name] = f"timeout after {self.config.arm_timeout_s}s"
@@ -243,6 +343,24 @@ class Gateway:
         await asyncio.gather(*(one(n) for n in chosen))
         self._log_recall(kind, project, query, budget_tokens, names, results, errors, latency, entities)
         return {"results": results, "errors": errors}
+
+    async def _label_sandbox(self, name: str, mems: list[Memory]) -> None:
+        """Set `sandbox_session` on memories the arm says a sandbox wrote. Labelling is
+        best effort and bounded by `label_timeout_s`, outside the arm's recall deadline: an
+        arm without the hook, a failing hook or a slow one leaves them unlabelled."""
+        hook = getattr(self.arms[name], "provenance", None)
+        if hook is None or not mems:
+            return
+        try:
+            found = await asyncio.wait_for(hook(mems), self.config.label_timeout_s)
+        except asyncio.TimeoutError:
+            log.warning("provenance lookup on %s timed out", name)
+            return
+        except Exception as e:  # noqa: BLE001 - never fail a recall over a label
+            log.warning("provenance lookup on %s failed: %s", name, e)
+            return
+        for m in mems:
+            m.sandbox_session = found.get(m.id)
 
     def _log_recall(self, kind, project, query, budget, names, results, errors, latency,
                     entities=None) -> None:
@@ -325,6 +443,101 @@ class Gateway:
 
         await asyncio.gather(*(one(n) for n in self.arms))
         return {"arms": out, "errors": errors} if errors else {"arms": out}
+
+    def sandbox_items(self, project: str | None, limit: int) -> list[dict]:
+        return self.queue.sandbox_items(self.config.owner_user, project, limit)
+
+    def sandbox_item(self, item_id: int) -> dict | None:
+        return self.queue.sandbox_item(self.config.owner_user, item_id)
+
+    def sandbox_session_items(self, session_id: str) -> list[dict]:
+        return self.queue.sandbox_session_items(self.config.owner_user, session_id)
+
+    async def revoke_items(self, items: list[dict], reason: str) -> dict:
+        """Revoke sandbox items: record it in the journal first (so a rebuild excludes
+        them and undelivered copies are never sent), then supersede what each arm already
+        holds through the arm's forget(). Arms that never received an item are not asked, and
+        neither are arms that already confirmed it or items whose revocation is settled, so a
+        retry after a deadline or a failure only does the remaining work.
+        The whole request is bounded by `revoke_deadline_s` (below the client's timeout):
+        items an arm has not finished by then stay unsettled, so review keeps listing them.
+        Returns {"revoked": [ids], "pending": [ids], "arms": {arm: [memory ids]},
+        "errors": {...}}; `pending` holds the ids still unsettled because of the deadline
+        and `revoked` the others."""
+        ids = [i["id"] for i in items]
+        began = time.monotonic()
+        targets = [(i, arm) for i in items for arm in self.queue.unconfirmed_arms(i["id"])]
+        self._active_revokes += 1
+        try:
+            return await self._revoke(items, ids, targets, reason, began)
+        finally:
+            self._active_revokes -= 1
+            if not self._active_revokes:
+                self._late_failed_at.clear()
+
+    async def _revoke(
+        self, items: list[dict], ids: list[int], targets: list[tuple[dict, str]], reason: str, began: float
+    ) -> dict:
+        self.queue.revoke(ids, reason)
+        superseded: dict[str, list[str]] = {}
+        errors: dict[str, str] = {}
+        failed: set[int] = set()
+        asked: set[tuple[int, str]] = set()  # (item id, arm) whose forget finished, well or not
+
+        async def one_arm(name: str, arm_items: list[dict]) -> None:
+            # One forget at a time per arm: arms serialise them (and ingest) on one lock, so
+            # starting them together would make each call's budget include its queueing.
+            for n, item in enumerate(arm_items):
+                try:
+                    got = await self._forget_item(
+                        name, item["project"], item["text"], reason, strict_project=True
+                    )
+                    superseded.setdefault(name, []).extend(got)
+                    self.queue.confirm_arm(item["id"], name)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("revoke of item %s on %s failed: %s", item["id"], name, e)
+                    errors[name] = f"{type(e).__name__}: {e}"
+                    failed.add(item["id"])
+                    if isinstance(e, asyncio.TimeoutError):
+                        # a hung arm would cost one full budget per remaining item while the
+                        # HTTP request waits; leave them unsettled for a retry instead
+                        failed.update(i["id"] for i in arm_items[n + 1:])
+                        asked.update((i["id"], name) for i in arm_items[n:])
+                        break
+                asked.add((item["id"], name))
+
+        by_arm: dict[str, list[dict]] = {}
+        for item, name in targets:
+            by_arm.setdefault(name, []).append(item)
+        tasks = [asyncio.ensure_future(one_arm(n, its)) for n, its in by_arm.items()]
+        try:
+            if tasks:
+                await asyncio.wait(tasks, timeout=self.config.revoke_deadline_s)
+        finally:
+            for t in tasks:
+                t.cancel()  # no-op for finished tasks; also covers this request being cancelled
+            await asyncio.gather(*tasks, return_exceptions=True)
+        pending = {i["id"] for i, name in targets if (i["id"], name) not in asked}
+        if pending:
+            log.warning(
+                "revocation hit its %ss deadline with %d item(s) unfinished",
+                self.config.revoke_deadline_s, len(pending),
+            )
+        # A delivery that finished meanwhile superseded its item late; if that failed it must
+        # stay unsettled, which settle() below would otherwise overwrite.
+        failed |= {i for i in ids if self._late_failed_at.get(i, -1.0) >= began}
+        # items an arm failed on, or did not get to before the deadline, stay unsettled, so
+        # review keeps listing them for a retry
+        to_settle = [i for i in ids if i not in failed and i not in pending]
+        self.queue.settle(to_settle)
+        out: dict = {
+            "revoked": [i for i in ids if i not in pending],
+            "pending": [i for i in ids if i in pending],
+            "arms": superseded,
+        }
+        if errors:
+            out["errors"] = errors
+        return out
 
     async def restore(self, arm: str, memory_ids: list[str]) -> dict:
         """Undo forget on one arm. Arms without restore() report "unsupported"."""

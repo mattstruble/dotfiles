@@ -1,4 +1,5 @@
 import hashlib
+import inspect
 import json
 import urllib.parse
 from datetime import datetime, timezone
@@ -82,6 +83,13 @@ async def test_recall_filters_by_project_tag_and_respects_budget(tmp_path):
     assert body["max_tokens"] == 10 and body["prefer_observations"] is True
     assert [m.id for m in out] == ["m1"]
     assert (out[0].tokens, out[0].source_ref, out[0].arm) == (2, "d", "hindsight")
+
+
+def test_arm_opts_out_of_sandbox_scoping(tmp_path):
+    a = arm(tmp_path)
+    assert getattr(a, "project_scoped_ingest", False) is not True
+    for method in (a.recall, a.history):
+        assert "strict_project" not in inspect.signature(method).parameters
 
 
 @respx.mock

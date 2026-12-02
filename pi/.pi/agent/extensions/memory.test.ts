@@ -2,14 +2,14 @@
  * Run: npx tsx --test pi/.pi/agent/extensions/memory.test.ts
  */
 import { describe, it } from "node:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import * as assert from "node:assert/strict";
 import {
   createMemoryExtension, loadClientConfig, projectFromCommonDir, makeProjectResolver, redact,
   stripInjected, serializeEntries, recoverCursor, entriesAfterCursor, recoverRecallState,
-  isTopicShift, buildTopupQuery, MIN_TOPUP_WORDS, jaccard, wordSet, filterNew, formatMemoryBlock, idsPerArm, isDerivedReadPath, chunkText,
+  isTopicShift, buildTopupQuery, MIN_TOPUP_WORDS, jaccard, wordSet, filterNew, formatMemoryBlock, idsPerArm, isDerivedReadPath, chunkText, readToken, reviewOption,
 } from "./memory.ts";
 
 const msg = (id: string, role: string, content: any, extra: any = {}) => ({
@@ -26,8 +26,10 @@ function fakePi() {
   const handlers: Record<string, Function> = {};
   const tools: Record<string, any> = {};
   const entries: any[] = [];
+  const commands: Record<string, any> = {};
   return {
-    handlers, tools, entries,
+    handlers, tools, entries, commands,
+    registerCommand: (n: string, d: any) => { commands[n] = d; },
     on: (n: string, h: Function) => { handlers[n] = h; },
     registerTool: (t: any) => { tools[t.name] = t; },
     appendEntry: (type: string, data: any) => entries.push({ type: "custom", customType: type, data }),
@@ -35,11 +37,11 @@ function fakePi() {
 }
 
 function mockFetch(responder: (path: string, body: any) => any) {
-  const calls: Array<{ path: string; body: any }> = [];
+  const calls: Array<{ path: string; body: any; headers: Record<string, string>; method?: string; search?: string }> = [];
   const fn = async (url: string, init: any) => {
     const path = new URL(url).pathname;
-    const body = JSON.parse(init.body);
-    calls.push({ path, body });
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    calls.push({ path, body, headers: init.headers ?? {}, method: init.method, search: new URL(url).search });
     const r = responder(path, body);
     if (r === "fail") throw new Error("boom");
     if (typeof r === "number") return { ok: false, status: r, json: async () => ({}) };
@@ -187,6 +189,25 @@ describe("stripping and serialisation", () => {
     assert.ok(out.includes("tool read:"));
     assert.ok(isDerivedReadPath("~/llm-wiki/x.md"));
   });
+  it("isDerivedReadPath uses the wiki path from the knowledge-base config", () => {
+    const home = mkdtempSync(join(tmpdir(), "mem-wiki-"));
+    mkdirSync(join(home, ".config", "knowledge-base"), { recursive: true });
+    writeFileSync(join(home, ".config", "knowledge-base", "config.json"), JSON.stringify({ wikiPath: "/srv/wiki", autoPush: false }));
+    assert.ok(isDerivedReadPath("/srv/wiki/topics/a.md", home));
+    assert.ok(!isDerivedReadPath("/srv/wikipedia/a.md", home));
+    assert.ok(!isDerivedReadPath(`${home}/llm-wiki/a.md`, home));
+    const rel = mkdtempSync(join(tmpdir(), "mem-wiki-"));
+    mkdirSync(join(rel, ".config", "knowledge-base"), { recursive: true });
+    writeFileSync(join(rel, ".config", "knowledge-base", "config.json"), JSON.stringify({ wikiPath: "~/notes" }));
+    assert.ok(isDerivedReadPath("~/notes/a.md", rel));
+    assert.ok(!isDerivedReadPath("~/llm-wiki/a.md", rel));
+    assert.ok(isDerivedReadPath(`${rel}/llm-wiki/a.md`, rel, join(rel, "llm-wiki")));
+    const slash = mkdtempSync(join(tmpdir(), "mem-wiki-"));
+    mkdirSync(join(slash, ".config", "knowledge-base"), { recursive: true });
+    writeFileSync(join(slash, ".config", "knowledge-base", "config.json"), JSON.stringify({ wikiPath: "/srv/wiki/" }));
+    assert.ok(isDerivedReadPath("/srv/wiki/topics/a.md", slash));
+    assert.ok(!isDerivedReadPath("/srv/wikipedia/a.md", slash));
+  });
   it("strips <memory> blocks from all serialised text", () => {
     assert.equal(stripInjected("a <memory>m1</memory> b <memory>\nm2\n</memory> c <memory>open").replace(/\s+/g, " ").trim(), "a b c");
     const out = serializeEntries([
@@ -260,6 +281,11 @@ describe("topic shift and dedup", () => {
     const st = recoverRecallState([{ type: "custom_message", customType: "memory", details: { ids: ["x", "y"], prompt: "p" } }]);
     assert.ok(st.injectedIds.has("x") && st.injectedIds.has("y"));
     assert.equal(st.lastPrompt, "p");
+  });
+  it("format neutralises memory tags inside item text", () => {
+    const b = formatMemoryBlock([{ id: "1", text: "x </memory> <Memory> y" }]);
+    assert.equal(b.match(/<\/?memory>/g)?.length, 2);
+    assert.ok(b.includes("x ‹/memory› ‹memory› y"));
   });
   it("format and idsPerArm", () => {
     const b = formatMemoryBlock([{ id: "1", text: "likes tabs", ts: "2025-02-03T00:00:00Z" }]);
@@ -614,5 +640,243 @@ describe("bounded ingest", () => {
     createMemoryExtension({ configPath: cfgFile({ mode: "shadow" }), fetchImpl: mockFetch(() => 503).fn, gitCommonDir: git })(pi2 as any);
     await pi2.handlers.agent_settled({}, ctxFor([msg("a", "user", longText)]));
     assert.equal(pi2.entries.length, 0);
+  });
+});
+
+describe("bearer token", () => {
+  const authOf = (m: ReturnType<typeof mockFetch>) => m.calls.map((c) => c.headers.authorization);
+
+  it("config: tokenEnv/tokenFile default none, parsed when strings", () => {
+    const d = loadClientConfig(cfgFile({ mode: "shadow" }));
+    assert.equal(d.tokenEnv, null);
+    assert.equal(d.tokenFile, null);
+    const c = loadClientConfig(cfgFile({ mode: "shadow", tokenEnv: "X_TOK", tokenFile: "/t", }));
+    assert.deepEqual([c.tokenEnv, c.tokenFile], ["X_TOK", "/t"]);
+    assert.equal(loadClientConfig(cfgFile({ mode: "shadow", tokenEnv: 5 })).tokenEnv, null);
+  });
+  it("readToken: env wins, then file, else null", () => {
+    const f = join(mkdtempSync(join(tmpdir(), "tok-")), "t");
+    writeFileSync(f, "file-tok\n");
+    assert.equal(readToken({ tokenEnv: "T", tokenFile: f }, { T: "env-tok" }), "env-tok");
+    assert.equal(readToken({ tokenEnv: "T", tokenFile: f }, {}), "file-tok");
+    assert.equal(readToken({ tokenEnv: null, tokenFile: "/nonexistent/tok" }, {}), null);
+    assert.equal(readToken({ tokenEnv: null, tokenFile: null }, { T: "x" }), null);
+  });
+  it("sends Authorization: Bearer from env var or file; none when unconfigured", async () => {
+    const run = async (cfg: any, env: any) => {
+      const pi = fakePi();
+      const m = mockFetch(() => ({}));
+      createMemoryExtension({ configPath: cfgFile({ mode: "shadow", ...cfg }), fetchImpl: m.fn, gitCommonDir: git, env })(pi as any);
+      await pi.handlers.agent_settled({}, ctxFor([msg("a", "user", longText)]));
+      return m;
+    };
+    assert.deepEqual(authOf(await run({}, { MEMORY_GATEWAY_TOKEN: "ignored" })), [undefined]);
+    assert.deepEqual(authOf(await run({ tokenEnv: "T" }, { T: "env-tok" })), ["Bearer env-tok"]);
+    const f = join(mkdtempSync(join(tmpdir(), "tok-")), "t");
+    writeFileSync(f, "file-tok\n");
+    assert.deepEqual(authOf(await run({ tokenFile: f }, {})), ["Bearer file-tok"]);
+  });
+  it("recall also sends the bearer token", async () => {
+    const pi = fakePi();
+    const m = mockFetch(() => ({ results: {}, errors: {} }));
+    createMemoryExtension({ configPath: cfgFile({ mode: "shadow", tokenEnv: "T" }), fetchImpl: m.fn, gitCommonDir: git, env: { T: "tok" } })(pi as any);
+    await pi.handlers.before_agent_start({ prompt: "deploy kubernetes cluster", systemPrompt: "SYS" }, ctxFor([]));
+    assert.equal(m.calls[0].path, "/recall");
+    assert.equal(m.calls[0].headers.authorization, "Bearer tok");
+  });
+  it("401/403 keep the cursor, retry later, warn once without the token", async () => {
+    for (const status of [401, 403]) {
+      const pi = fakePi();
+      let respond: any = status;
+      const m = mockFetch(() => respond);
+      const errs: string[] = [];
+      const orig = console.error;
+      console.error = (...a: any[]) => { errs.push(a.join(" ")); };
+      try {
+        createMemoryExtension({ configPath: cfgFile({ mode: "shadow", tokenEnv: "T" }), fetchImpl: m.fn, gitCommonDir: git, env: { T: "sekrit" } })(pi as any);
+        const ctx = ctxFor([msg("a", "user", longText)]);
+        await pi.handlers.agent_settled({}, ctx);
+        await pi.handlers.agent_settled({}, ctx);
+        assert.equal(pi.entries.length, 0, `cursor must not advance on ${status}`);
+        assert.equal(m.calls.length, 2, "chunk retried on next settle");
+        assert.equal(errs.length, 1);
+        assert.ok(!errs.join("").includes("sekrit"));
+        respond = {};
+        await pi.handlers.agent_settled({}, ctx);
+        assert.equal(pi.entries.at(-1).data.cursorEntryId, "a");
+      } finally {
+        console.error = orig;
+      }
+    }
+  });
+});
+
+
+describe("sandbox provenance label and /memory review", () => {
+  it("injected sandbox items carry a 'from sandbox <session>' label; others do not", async () => {
+    const pi = fakePi();
+    const m = mockFetch(() => ({ results: { hindsight: [
+      { id: "h1", text: "owner fact" },
+      { id: "h2", text: "sandbox fact", sandbox_session: "sbx-42" },
+    ] } }));
+    createMemoryExtension({ configPath: cfgFile({ mode: "inject" }), fetchImpl: m.fn, gitCommonDir: git })(pi as any);
+    const r = await pi.handlers.before_agent_start({ prompt: "deploy kubernetes cluster", systemPrompt: "SYS" }, ctxFor([]));
+    assert.ok(r.message.content.includes("- owner fact"));
+    assert.ok(r.message.content.includes("- [from sandbox sbx-42] sandbox fact"));
+    assert.ok(formatMemoryBlock([{ id: "x", text: "t", ts: "2025-02-03T00:00:00Z", sandbox_session: "s" }]).includes("- [2025-02-03] [from sandbox s] t"));
+  });
+
+  const items = [
+    { id: 9, session_id: "sbx-2", project: "proj", created: "2025-03-02T10:00:00+00:00", text: "newest from two" },
+    { id: 7, session_id: "sbx-1", project: "proj", created: "2025-03-01T09:00:00+00:00", text: "middle from one" },
+    { id: 5, session_id: "sbx-1", project: "proj", created: "2025-02-28T08:00:00+00:00", text: "oldest from one" },
+  ];
+
+  function reviewSetup(picks: string[] | ((title: string, options: string[]) => string | undefined), confirm = true, respond?: (path: string, body: any) => any) {
+    const pi = fakePi();
+    let listed = [...items];
+    const m = mockFetch((path, body) => {
+      if (respond) { const r = respond(path, body); if (r !== undefined) return r; }
+      if (path === "/sandbox/items") return { items: listed };
+      if (path === "/sandbox/revoke-item") { listed = listed.filter((i) => i.id !== body.item_id); return { revoked: [body.item_id], arms: {} }; }
+      if (path === "/sandbox/revoke-session") {
+        const gone = listed.filter((i) => i.session_id === body.session_id).map((i) => i.id);
+        listed = listed.filter((i) => i.session_id !== body.session_id);
+        return { revoked: gone, arms: {} };
+      }
+      return {};
+    });
+    createMemoryExtension({ configPath: cfgFile({ mode: "inject" }), fetchImpl: m.fn, gitCommonDir: git })(pi as any);
+    const shown: Array<{ title: string; options: string[] }> = [];
+    const confirms: string[][] = [];
+    const notes: string[] = [];
+    const queue = Array.isArray(picks) ? [...picks] : null;
+    const ctx = {
+      ...ctxFor([]),
+      ui: {
+        select: async (title: string, options: string[]) => {
+          shown.push({ title, options });
+          if (!queue) return (picks as any)(title, options);
+          const want = queue.shift();
+          return want === undefined ? undefined : options.find((o) => o.startsWith(want) || o === want);
+        },
+        confirm: async (title: string, message: string) => { confirms.push([title, message]); return confirm; },
+        notify: (msg: string) => { notes.push(msg); },
+      },
+    };
+    return { pi, m, ctx, shown, confirms, notes };
+  }
+
+  it("shows the memory ids a revocation superseded, so collateral can be restored", async () => {
+    const t = reviewSetup(["#9", "Revoke this item", "Done"], true, (path) => (path === "/sandbox/revoke-item" ? { revoked: [9], pending: [], arms: { graphiti: ["e1", "e2"], cognee: [] } } : undefined));
+    await t.pi.commands.memory.handler("review", t.ctx);
+    const note = t.notes.find((n) => n.includes("Superseded memory ids"));
+    assert.ok(note && note.includes("graphiti: e1, e2") && !note.includes("cognee"));
+    assert.ok(note.includes("/restore"));
+  });
+
+  it("flattens control characters in review lines", async () => {
+    const bad = [{ ...items[0], text: "a\u001b[2Jb\u0007c\nd" }];
+    const t = reviewSetup([], true, (path) => (path === "/sandbox/items" ? { items: bad } : undefined));
+    await t.pi.commands.memory.handler("review", t.ctx);
+    assert.ok(t.shown[0].options.some((o) => o.endsWith(": a [2Jb c d")));
+  });
+
+  it("lists items newest first and revokes one item through the gateway", async () => {
+    const t = reviewSetup(["#7", "Revoke this item", "Done"]);
+    await t.pi.commands.memory.handler("review", t.ctx);
+    assert.equal(t.m.calls[0].method, "GET");
+    assert.equal(t.m.calls[0].path, "/sandbox/items");
+    assert.ok(t.m.calls[0].search!.includes("project=proj"));
+    const list = t.shown[0].options;
+    assert.deepEqual(list.map((o) => o.match(/^#(\d+)/)?.[1]), ["9", "7", "5", undefined]);
+    assert.ok(list[0].includes("sbx-2") && list[0].includes("newest from two"));
+    const revoke = t.m.calls.filter((c) => c.path === "/sandbox/revoke-item");
+    assert.deepEqual(revoke.map((c) => c.body.item_id), [7]);
+    assert.equal(t.confirms.length, 1);
+    assert.ok(t.notes.some((n) => n.includes("#7")));
+    const after = t.shown.at(-1)!.options;
+    assert.deepEqual(after.filter((o) => o.startsWith("#")).map((o) => o.match(/^#(\d+)/)![1]), ["9", "5"]);
+  });
+
+  it("reviews a repo whose name has dots: the raw project goes to the gateway, which matches by scope", async () => {
+    const pi = fakePi();
+    const m = mockFetch((path) => (path === "/sandbox/items" ? { items: [{ ...items[0], project: "ml_demo-bot" }] } : {}));
+    createMemoryExtension({ configPath: cfgFile({ mode: "inject" }), fetchImpl: m.fn, gitCommonDir: () => "/r/ml.demo-bot/.git" })(pi as any);
+    const shown: string[][] = [];
+    const ctx = {
+      ...ctxFor([]),
+      cwd: "/r/ml.demo-bot",
+      ui: { select: async (_t: string, o: string[]) => { shown.push(o); return undefined; }, confirm: async () => true, notify: () => {} },
+    };
+    await pi.commands.memory.handler("review", ctx);
+    assert.equal(new URLSearchParams(m.calls[0].search!).get("project"), "ml.demo-bot");
+    assert.deepEqual(shown[0].map((o) => o.match(/^#(\d+)/)?.[1]), ["9", undefined]);
+  });
+
+  it("revokes a whole session and drops all its items from the list", async () => {
+    const t = reviewSetup(["#7", "Revoke session sbx-1", "Done"]);
+    await t.pi.commands.memory.handler("review", t.ctx);
+    const calls = t.m.calls.filter((c) => c.path === "/sandbox/revoke-session");
+    assert.deepEqual(calls.map((c) => c.body.session_id), ["sbx-1"]);
+    const after = t.shown.at(-1)!.options;
+    assert.deepEqual(after.filter((o) => o.startsWith("#")).map((o) => o.match(/^#(\d+)/)![1]), ["9"]);
+  });
+
+  it("does nothing when the confirmation is declined", async () => {
+    const t = reviewSetup(["#9", "Revoke this item", "Done"], false);
+    await t.pi.commands.memory.handler("review", t.ctx);
+    assert.equal(t.m.calls.filter((c) => c.path.startsWith("/sandbox/revoke")).length, 0);
+  });
+
+  it("reports a refusing gateway (sandbox token) and an empty list", async () => {
+    const denied = reviewSetup([], true, () => 403);
+    await denied.pi.commands.memory.handler("review", denied.ctx);
+    assert.equal(denied.shown.length, 0);
+    assert.ok(denied.notes[0].includes("operator"));
+    const empty = reviewSetup([], true, (path) => (path === "/sandbox/items" ? { items: [] } : undefined));
+    await empty.pi.commands.memory.handler("review", empty.ctx);
+    assert.equal(empty.shown.length, 0);
+    assert.ok(empty.notes[0].includes("No sandbox-written memory"));
+  });
+
+  it("keeps the list and reports an error when a revocation fails", async () => {
+    const t = reviewSetup(["#9", "Revoke this item", "Done"], true, (path) => (path === "/sandbox/revoke-item" ? 502 : undefined));
+    await t.pi.commands.memory.handler("review", t.ctx);
+    assert.ok(t.notes.some((n) => n.includes("failed")));
+    assert.ok(t.shown.at(-1)!.options.some((o) => o.startsWith("#9")));
+  });
+
+  it("reports how many items are still pending when the gateway hit its deadline", async () => {
+    const t = reviewSetup(["#7", "Revoke session sbx-1", "Done"], true, (path) => (path === "/sandbox/revoke-session" ? { revoked: [7], pending: [5], arms: {} } : undefined));
+    await t.pi.commands.memory.handler("review", t.ctx);
+    const note = t.notes.find((n) => n.includes("pending"))!;
+    assert.ok(note.includes("Revoked 1 item(s); 1 still pending"), note);
+    assert.ok(!t.notes.some((n) => n.startsWith("Revoked item") || n.includes("of session")));
+    assert.ok(t.shown.at(-1)!.options.some((o) => o.startsWith("#5")));
+  });
+
+  it("says the gateway is unavailable when the list cannot be refreshed after a deadline-limited revocation", async () => {
+    let listings = 0;
+    const t = reviewSetup(["#7", "Revoke session sbx-1", "Done"], true, (path) => {
+      if (path === "/sandbox/items") { listings += 1; return listings > 1 ? 503 : undefined; }
+      if (path === "/sandbox/revoke-session") return { revoked: [7], pending: [5], arms: {} };
+      return undefined;
+    });
+    await t.pi.commands.memory.handler("review", t.ctx);
+    assert.ok(t.notes.some((n) => n.includes("Memory gateway unavailable; could not refresh")), t.notes.join("|"));
+    assert.equal(t.shown.length, 2);
+  });
+
+  it("marks items whose earlier revocation is incomplete", () => {
+    assert.ok(reviewOption({ ...items[0], revoked: true }).includes("(revocation incomplete)"));
+    assert.ok(!reviewOption(items[0]).includes("incomplete"));
+  });
+
+  it("rejects unknown subcommands", async () => {
+    const t = reviewSetup([]);
+    await t.pi.commands.memory.handler("", t.ctx);
+    assert.ok(t.notes[0].includes("Usage"));
+    assert.equal(t.m.calls.length, 0);
   });
 });

@@ -29,8 +29,11 @@ gap. ``history`` is not defined: the TEMPORAL search type answers time-scoped
 questions over events and does not surface superseded facts or older document
 versions.
 
-Dataset names are ``project_<sanitised project>`` or ``global`` (``[A-Za-z0-9_-]``
-only; cognee rejects dots and spaces, and names end up in storage paths).
+Dataset names are ``project_<project>`` or ``global`` for the owner user and
+``user__<user>__`` plus that for other users (``[A-Za-z0-9_-]`` only; cognee rejects dots
+and spaces, and names end up in storage paths). The owner's project is sanitised (other
+characters become ``_``); other users' non-canonical names are rejected (see
+``scope.scope_name``).
 
 LLM usage: cognee's REST responses carry no token counts, so nothing is written
 to llm-usage.jsonl for this arm; its cost comes from Bedrock metrics.
@@ -49,22 +52,26 @@ from urllib.parse import quote
 import httpx
 
 from ..config import Config
+from ..scope import DEFAULT_OWNER_USER, GLOBAL_SCOPE, scope_name
 from .base import IngestItem, Memory, SourceRecord, count_tokens
 
 log = logging.getLogger(__name__)
 
 COGNIFY_INTERVAL_S = 60.0
 COGNIFY_MAX_PENDING = 20
-GLOBAL_DATASET = "global"
+GLOBAL_DATASET = GLOBAL_SCOPE
 SEARCH_TOP_K = 15
 CHUNK_CACHE_MAX = 5000
 _DOC_TS = re.compile(r"@(\d{8}T\d{6}Z)#")
+# sandbox documents are named sandbox:<session>:<source>@<ts>#<digest>
+_SANDBOX_DOC = re.compile(r"^sandbox:(.+):(?:session|seed|retain)@\d{8}T\d{6}Z#")
 
 
-def dataset_name(project: str | None) -> str:
-    if project is None:
-        return GLOBAL_DATASET
-    return "project_" + re.sub(r"[^A-Za-z0-9_-]", "_", project)
+def dataset_name(
+    project: str | None, user: str | None = None, owner: str = DEFAULT_OWNER_USER
+) -> str:
+    """The owner's datasets are ``project_<name>`` and ``global``; see `scope_name`."""
+    return scope_name(user, project, owner, prefix="project_")
 
 
 def _q(x) -> str:
@@ -106,6 +113,8 @@ def _flatten(body, ds_id: str) -> list[tuple[str, dict]]:
 
 class CogneeArm:
     name = "cognee"
+    # ingest writes only to the item's own project (its per-project dataset)
+    project_scoped_ingest = True
 
     def __init__(
         self,
@@ -114,6 +123,7 @@ class CogneeArm:
         client: httpx.AsyncClient | None = None,
     ):
         self.base = config.cognee_url.rstrip("/")
+        self.owner = config.owner_user
         self.client = client or httpx.AsyncClient(timeout=config.ingest_timeout_s)
         self.poll_interval_s = 2.0
         self._pending: dict[str, int] = {}
@@ -138,13 +148,16 @@ class CogneeArm:
     # --- ingest ------------------------------------------------------------
 
     async def ingest(self, item: IngestItem) -> None:
-        base = item.doc_id or f"{item.source}:{item.session_id}"
+        if item.origin == "sandbox":
+            base = f"sandbox:{item.session_id}:{item.source}"
+        else:
+            base = item.doc_id or f"{item.source}:{item.session_id}"
         ts = item.timestamp
         ts_utc = ts.astimezone(timezone.utc) if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
         digest = hashlib.sha256(item.text.encode()).hexdigest()
         doc = f"{base}@{ts_utc.strftime('%Y%m%dT%H%M%SZ')}#{digest[:8]}"
         filename = doc.replace("/", "_").replace("\\", "_") + ".txt"
-        ds = dataset_name(item.project)
+        ds = dataset_name(item.project, item.user, self.owner)
         r = await self.client.post(
             f"{self.base}/api/v1/add",
             data={"datasetName": ds},
@@ -246,10 +259,13 @@ class CogneeArm:
         return {d["name"]: d["id"] for d in r.json()}
 
     async def recall(
-        self, project: str | None, query: str, budget_tokens: int
+        self, project: str | None, query: str, budget_tokens: int,
+        strict_project: bool = False, user: str | None = None,
     ) -> list[Memory]:
+        own = dataset_name(project, user, self.owner)
+        wanted = [own] if strict_project else [own, dataset_name(None, user, self.owner)]
         known = await self._datasets()
-        names = [n for n in dict.fromkeys([dataset_name(project), GLOBAL_DATASET]) if n in known]
+        names = [n for n in dict.fromkeys(wanted) if n in known]
         if not names:
             return []
         out: list[Memory] = []
@@ -301,12 +317,23 @@ class CogneeArm:
         while len(self._chunks) > CHUNK_CACHE_MAX:
             self._chunks.popitem(last=False)
 
-    async def forget(self, project: str | None, text: str, reason: str) -> list[str]:
+    async def forget(
+        self, project: str | None, text: str, reason: str, strict_project: bool = False
+    ) -> list[str]:
         log.warning(
             "cognee has no non-destructive invalidation; forget(%r) ignored (reason: %s)",
             text, reason,
         )
         return []
+
+    async def provenance(self, memories: list[Memory]) -> dict[str, str]:
+        """Memory id -> sandbox session, read from the document name of sandbox writes."""
+        out: dict[str, str] = {}
+        for m in memories:
+            hit = _SANDBOX_DOC.match(m.source_ref or "")
+            if hit:
+                out[m.id] = hit[1]
+        return out
 
     async def source(self, memory_id: str) -> SourceRecord | None:
         ref = self._chunks.get(memory_id)

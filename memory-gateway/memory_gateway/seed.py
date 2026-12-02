@@ -2,6 +2,7 @@
 
 Usage: python -m memory_gateway.seed [--gateway URL] [--wiki PATH]
        [--beads-repo PATH ...] [--arms a[,b]] [--since DATE] [--limit N] [--dry-run]
+       [--token-file PATH]   (or MEMORY_GATEWAY_TOKEN / MEMORY_GATEWAY_TOKEN_FILE)
 """
 import argparse
 import re
@@ -13,6 +14,7 @@ from pathlib import Path
 
 import httpx
 
+from .client_auth import auth_headers
 from .eval import eval_dir
 
 _HEADER = re.compile(r"^([0-9a-f]{40})\t(\S+)$")
@@ -105,7 +107,7 @@ def _progress_db() -> sqlite3.Connection:
 
 
 def run(gateway: str, wiki: Path, beads: list[Path], since: str | None, limit: int | None, dry_run: bool,
-        arms: list[str] | None = None) -> dict:
+        arms: list[str] | None = None, token_file: str | None = None) -> dict:
     items = [(None, d, c, ts, t) for d, c, ts, t in wiki_items(wiki, since)]
     for repo in beads:
         items.extend(bd_items(repo))
@@ -122,7 +124,7 @@ def run(gateway: str, wiki: Path, beads: list[Path], since: str | None, limit: i
     db = _progress_db()
     arms_key = ",".join(sorted(set(arms))) if arms else "all"
     sent = skipped = 0
-    with httpx.Client(base_url=gateway, timeout=30) as client:
+    with httpx.Client(base_url=gateway, timeout=30, headers=auth_headers(token_file)) as client:
         for project, doc_id, commit, ts, text in items:
             if limit is not None and sent >= limit:
                 break
@@ -153,10 +155,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--since")
     p.add_argument("--limit", type=int)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--token-file", help="file holding the bearer token (env MEMORY_GATEWAY_TOKEN takes precedence)")
     a = p.parse_args(argv)
     run(a.gateway, Path(a.wiki).expanduser(), [Path(b).expanduser() for b in a.beads_repo],
         a.since, a.limit, a.dry_run,
-        [x for x in a.arms.split(",") if x] if a.arms else None)
+        [x for x in a.arms.split(",") if x] if a.arms else None, a.token_file)
 
 
 if __name__ == "__main__":

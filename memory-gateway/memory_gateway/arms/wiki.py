@@ -131,6 +131,8 @@ def _words(s: str) -> set[str]:
 
 class WikiArm:
     name = "wiki"
+    # ingest relates the item to notes across the whole corpus and may revise any of them
+    project_scoped_ingest = False
 
     def __init__(
         self,
@@ -571,7 +573,9 @@ class WikiArm:
                 )
                 await self._reindex()
 
-    async def forget(self, project: str | None, text: str, reason: str) -> list[str]:
+    async def forget(
+        self, project: str | None, text: str, reason: str, strict_project: bool = False
+    ) -> list[str]:
         async with self._lock:
             ranked = await self._ranked(project, text)
             if not ranked:
