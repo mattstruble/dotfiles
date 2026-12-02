@@ -66,114 +66,25 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    flake-parts = {
+      url = "github:hercules-ci/flake-parts";
+      inputs.nixpkgs-lib.follows = "nixpkgs";
+    };
+
+    import-tree.url = "github:vic/import-tree";
   };
 
   outputs =
-    inputs: with inputs; {
-      darwinConfigurations =
-        let
-          configure =
-            hostname: system:
-            darwin.lib.darwinSystem {
-              pkgs = import nixpkgs {
-                inherit system;
-                config = {
-                  allowUnfree = true;
-                  allowBroken = false;
-                  allowInsecure = false;
-                  allowUnsupportedSystem = false;
-                };
-                overlays = [
-                  (final: prev: {
-                    # Node build: pi-subagents imports the pi SDK package from disk, which the
-                    # Bun-compiled binary does not ship.
-                    pi = inputs.llm-agents.packages.${system}.pi.override { useBun = false; };
-                  })
-                  inputs.beads.overlays.default
-                  (final: prev: {
-                    # bd refuses shared Dolt servers older than 2.6.0 (its embedded engine pin);
-                    # nixpkgs lags. Pinned to the tag bd's go.mod embeds; bump alongside beads.
-                    # dolt 2.6 needs Go 1.27.
-                    dolt =
-                      (prev.dolt.override { buildGoModule = prev.buildGo127Module; }).overrideAttrs
-                        (old: rec {
-                          version = "2.6.0";
-                          src = prev.fetchFromGitHub {
-                            owner = "dolthub";
-                            repo = "dolt";
-                            tag = "v${version}";
-                            hash = "sha256-eljRYO6YyhFaxmxuPifVxgtXYG4f8iysJFwBJVbuEoo=";
-                          };
-                          vendorHash = "sha256-Hr4bOkPGUQqO07PAey7GWCJ/1zBC9hIj4xzJGLh44jY=";
-                        });
-                  })
-                  (final: prev: {
-                    # ponytail: recode 3.7.16 breaks on macOS iconv (duplicate aliases → fortune segfaults);
-                    # 3.7.17 has the upstream workaround. Drop once nixpkgs ships >= 3.7.17.
-                    recode = prev.recode.overrideAttrs (old: rec {
-                      version = "3.7.17";
-                      src = prev.fetchurl {
-                        url = "https://github.com/rrthomas/recode/releases/download/v${version}/recode-${version}.tar.gz";
-                        hash = "sha256-Gwrr5yg7ef9GvAoG7iH69ltNCzBGMsvIVXIcJVg9jqM=";
-                      };
-                    });
-                  })
-                  inputs.obsidian-extensions.overlays.default
-                  (final: prev: {
-                    obsidian = prev.obsidian.overrideAttrs (old: {
-                      unpackPhase = ''
-                        runHook preUnpack
-                        unpackFile "$src"
-                        if [ ! -d "Obsidian.app" ]; then
-                          mv Obsidian*/Obsidian.app .
-                        fi
-                        # installPhase copies Obsidian.app relative to sourceRoot.
-                        sourceRoot="."
-                        chmod -R u+r Obsidian.app
-                        runHook postUnpack
-                      '';
-                    });
-                  })
-                ];
-              };
+    inputs:
+    inputs.flake-parts.lib.mkFlake { inherit inputs; } {
+      imports = [
+        inputs.flake-parts.flakeModules.modules
+        (inputs.import-tree ./parts)
+      ];
 
-              inherit system;
-              specialArgs = {
-                inherit hostname inputs;
-              };
-              modules = [
-                ./darwin.nix
-                home-manager.darwinModules.home-manager
-                determinate.darwinModules.default
-                (
-                  { pkgs, ... }:
-                  let
-                    hmBackup = pkgs.writeShellScript "hm-backup" ''mv -f "$1" "$1.backup"'';
-                  in
-                  {
-                    home-manager = {
-                      useGlobalPkgs = true;
-                      backupCommand = "${hmBackup}";
-                      users = import ./hosts/${hostname}/home.nix { inherit inputs; };
-                      extraSpecialArgs = {
-                        inherit hostname inputs;
-                      };
-                    };
-                  }
-                )
-              ];
-            };
-        in
-        {
-          MacStruble = configure "MacStruble" "aarch64-darwin";
-          lm-mstruble = configure "lm-mstruble.system" "aarch64-darwin";
-        };
-
-      # Expose the package set, including overlays, for convenience.
-      darwinPackages = {
-        "MacStruble" = self.darwinConfigurations."MacStruble".pkgs;
-        lm-mstruble = self.darwinConfigurations."lm-mstruble".pkgs;
-      };
+      systems = [
+        "aarch64-darwin"
+        "aarch64-linux"
+      ];
     };
-
 }

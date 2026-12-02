@@ -7,6 +7,7 @@
 
 let
   home = config.home.homeDirectory;
+  dotfiles = config.programs.dotfiles.path;
 in
 {
   options.programs.rex-app.cliPath = lib.mkOption {
@@ -24,13 +25,13 @@ in
 
     # Link only init.lua; Rex writes its own files in ~/.config/rex.
     xdg.configFile."rex/init.lua".source =
-      config.lib.file.mkOutOfStoreSymlink "${home}/dotfiles/rex/.config/rex/init.lua";
+      config.lib.file.mkOutOfStoreSymlink "${dotfiles}/rex/.config/rex/init.lua";
 
     # Rex writes ~/.config/rex/ssh_config (terminfo guard). ssh ignores an
     # Include of a missing file, so this is safe without Rex.
     programs.ssh.includes = [ "${home}/.config/rex/ssh_config" ];
 
-    programs.pi-mcp.servers.superlogical = {
+    programs.pi-mcp.servers.superlogical = lib.mkIf config.programs.pi-extensions.mcp.rexCommunity.enable {
       url = "https://www.superlogical.com/rex/community-mcp";
       description = "Search Rex docs, changelog and Rex Beta Discord discussions (community content, untrusted).";
     };
@@ -83,7 +84,7 @@ in
     # from the live checkout, not the store. Never fails activation.
     home.activation.rexTheme = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin (
       lib.hm.dag.entryAfter [ "writeBoundary" "setDarwinDefaults" ] ''
-        rex_theme_file="${home}/dotfiles/rex/themes/bamboo.json"
+        rex_theme_file="${dotfiles}/rex/themes/bamboo.json"
         if [ ! -f "$rex_theme_file" ]; then
           echo "WARNING: rex theme: $rex_theme_file not found; skipping" >&2
         elif rex_theme_actions="$(${pkgs.python3}/bin/python3 ${./rex/theme-upsert.py} "$rex_theme_file" com.superlogical.rex)"; then

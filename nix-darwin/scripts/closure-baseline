@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016  # Nix expressions below are single-quoted on purpose.
+set -euo pipefail
+
+usage() {
+  cat <<'HELP'
+Usage: closure-baseline record | compare
+
+Shows that a change does not alter the Mac systems. Covers every flake
+attribute of darwinConfigurations (read from the flake). For each host it
+tracks:
+  system        drvPath of the system toplevel, evaluated through
+                extendModules with determinateNix.registry forced to {}
+                (darwin.nix builds that registry from all flake inputs
+                including self, so the plain drvPath changes with every
+                tracked-file change)
+  home:<user>   drvPath of home-manager.users.<user>.home.activationPackage
+                for every user of the host
+
+Commands:
+  record    Evaluate every host and write the values to the baseline file
+            (gitignored: nix-darwin/.closure-baseline.json, override with
+            CLOSURE_BASELINE). Prints the path.
+  compare   Evaluate again and run nix-diff on every value that differs
+            from the baseline. Exits 1 if any difference is not accepted.
+
+Host directories may be git submodules under hosts/. When a submodule is not
+checked out, every host that cannot be evaluated without it is skipped with a
+warning. The flake is evaluated with ?submodules=1 when a submodule is
+checked out. Evaluation always uses --impure, as the Makefile does (a host
+configuration may read files outside the store).
+
+Protocol:
+  1. Before the change:  closure-baseline record
+  2. Make the change. `git add` new files first: flakes ignore untracked
+     files, so an unstaged new file is silently left out of the evaluation.
+  3. After the change:   closure-baseline compare
+  4. Accept the result only if every value is identical or reported as
+     'source-path only'. Accept a difference nix-diff shows as anything else
+     only when it is pure reordering inside home.packages or lines-type
+     options. Otherwise the change altered the system.
+
+'source-path only' means that nix-diff shows no difference except store
+paths of the same name that differ in hash (for example ${./file} references
+into the flake source). It does not prove that the flake source content is
+unchanged, only that no derivation field other than those paths differs.
+Record and compare must run with the same set of hosts: compare warns about
+a host present on only one side.
+
+compare fails when the baseline file is not valid JSON or when no value was
+compared.
+
+Requires nix, jq, git and (for compare) nix-diff.
+HELP
+}
+
+die() {
+  echo "closure-baseline: $*" >&2
+  exit 1
+}
+
+warn() {
+  echo "closure-baseline: warning: $*" >&2
+}
+
+# Per-host flat map: system and home:<user> -> drvPath.
+EVAL_EXPR='c:
+  let
+    lib = c.pkgs.lib;
+    noRegistry = c.extendModules {
+      modules = [ { determinateNix.registry = lib.mkForce { }; } ];
+    };
+  in
+  { system = noRegistry.config.system.build.toplevel.drvPath; }
+  // lib.mapAttrs'"'"' (n: v: { name = "home:${n}"; value = v.home.activationPackage.drvPath; })
+    c.config.home-manager.users'
+
+# Normalise store hashes; segments of nix-diff --json carry type Both/Old/New.
+# True when every changed field differs only in store-path hashes and there
+# are no structural changes (builder, platform, outputs, extra inputs/env).
+SOURCE_PATH_ONLY='
+def norm: gsub("/nix/store/[0-9a-z]{32}-"; "/nix/store/H-");
+def segments: [.. | arrays | select(length > 0 and all(.[]; type == "object" and has("type") and has("content")))];
+def structural:
+  [.. | objects | select(has("builderDiff") or has("platformDiff") or has("outputsDiff"))
+   | (.builderDiff != null) or (.platformDiff != null)
+     or ((.outputsDiff // {}) | (.extraOutputs != null) or ((.outputHashDiff // []) | length > 0))
+     or ((.sourcesDiff // {}).extraSrcNames != null)
+     or ((.inputsDiff // {}).inputExtraNames != null)
+     or (((.envDiff // {}).extraEnvDiff // {}) | ((.before // {}) != {}) or ((.now // {}) != {}))]
+  | any;
+(structural | not) and
+(segments | all(
+  (map(select(.type != "New") | .content) | join("") | norm)
+  == (map(select(.type != "Old") | .content) | join("") | norm)))
+'
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+BASELINE=${CLOSURE_BASELINE:-$PWD/.closure-baseline.json}
+
+# Submodules declared under hosts/ whose working tree is not checked out
+# (git submodule status marks them with a leading '-').
+uninitialised_submodules() {
+  git submodule status 2>/dev/null | sed -n 's|^-[0-9a-f]* \(hosts/[^ ]*\).*|\1|p'
+}
+
+# True when at least one submodule under hosts/ is checked out.
+have_submodules() {
+  git submodule status 2>/dev/null | grep -q '^[ +U][0-9a-f]* hosts/'
+}
+
+flake_ref() {
+  if have_submodules; then
+    echo '.?submodules=1'
+  else
+    echo '.'
+  fi
+}
+
+# Prints a JSON object {host: {key: drvPath}} for the hosts that evaluate.
+evaluate() {
+  local ref host hosts values result='{}' errfile
+  ref=$(flake_ref)
+  hosts=$(nix eval --json "$ref#darwinConfigurations" --apply builtins.attrNames |
+    jq -r '.[]') || die "cannot read darwinConfigurations from the flake"
+  [[ -n $hosts ]] || die "the flake has no darwinConfigurations"
+  errfile=$(mktemp)
+  while IFS= read -r host; do
+    echo "evaluating $host ..." >&2
+    if values=$(nix eval --impure --json "$ref#darwinConfigurations.$host" --apply "$EVAL_EXPR" \
+      2>"$errfile"); then
+      grep -v '^evaluation warning' "$errfile" >&2 || true
+    elif [[ -n $(uninitialised_submodules) ]]; then
+      warn "skipping $host: needs an uninitialised submodule"
+      continue
+    else
+      cat "$errfile" >&2
+      die "evaluation of $host failed"
+    fi
+    result=$(jq -c --arg h "$host" --argjson v "$values" '.[$h] = $v' <<<"$result")
+  done <<<"$hosts"
+  echo "$result"
+}
+
+record() {
+  local values
+  values=$(evaluate)
+  jq . <<<"$values" >"$BASELINE"
+  echo "baseline written to $BASELINE"
+}
+
+compare() {
+  local cmd current host key old new differs=0 compared=0 json missing extra rows
+  for cmd in jq nix-diff; do
+    command -v "$cmd" >/dev/null || die "$cmd not found in PATH (needed by compare)"
+  done
+  [[ -f $BASELINE ]] || die "no baseline at $BASELINE; run 'closure-baseline record' first"
+  jq -e 'type == "object"' "$BASELINE" >/dev/null 2>&1 ||
+    die "baseline $BASELINE is not a valid JSON object; run 'closure-baseline record' again"
+  current=$(evaluate)
+
+  missing=$(jq -r --argjson cur "$current" 'keys[] | select(. as $h | $cur | has($h) | not)' "$BASELINE") ||
+    die "cannot read baseline $BASELINE"
+  extra=$(jq -r --slurpfile base "$BASELINE" 'keys[] | select(. as $h | $base[0] | has($h) | not)' <<<"$current") ||
+    die "cannot compare against baseline $BASELINE"
+  rows=$(jq -r --slurpfile base "$BASELINE" '
+    to_entries[] | .key as $h
+    | (((.value | keys) + (($base[0][$h] // {}) | keys)) | unique[]) | [$h, .] | @tsv' <<<"$current") ||
+    die "cannot compare against baseline $BASELINE"
+
+  while IFS= read -r host; do
+    [[ -z $host ]] || warn "$host is in the baseline but was not evaluated now"
+  done <<<"$missing"
+  while IFS= read -r host; do
+    [[ -z $host ]] || warn "$host was evaluated now but is absent from the baseline"
+  done <<<"$extra"
+
+  while IFS=$'\t' read -r host key; do
+    [[ -n $host ]] || continue
+    compared=$((compared + 1))
+    old=$(jq -r --arg h "$host" --arg k "$key" '.[$h][$k] // ""' "$BASELINE")
+    new=$(jq -r --arg h "$host" --arg k "$key" '.[$h][$k] // ""' <<<"$current")
+    if [[ $old == "$new" ]]; then
+      echo "identical: $host $key"
+    elif [[ -z $old || -z $new ]]; then
+      echo "DIFFERS: $host $key is present only in the ${old:+baseline}${new:+current evaluation}"
+      differs=1
+    elif [[ ! -e $old ]]; then
+      echo "DIFFERS: $host $key (baseline $old is no longer in the store; cannot diff)"
+      differs=1
+    elif json=$(nix-diff --json "$old" "$new") && jq -e "$SOURCE_PATH_ONLY" <<<"$json" >/dev/null; then
+      echo "source-path only: $host $key"
+    else
+      echo "DIFFERS: $host $key"
+      nix-diff "$old" "$new" || true
+      differs=1
+    fi
+  done <<<"$rows"
+
+  ((compared > 0)) || die "no value was compared (no host was evaluated); nothing to report"
+  if ((differs)); then
+    echo "closure-baseline: differences found; see protocol in 'closure-baseline --help'" >&2
+    exit 1
+  fi
+}
+
+case "${1:-}" in
+record) record ;;
+compare) compare ;;
+-h | --help | help) usage ;;
+*)
+  usage >&2
+  exit 2
+  ;;
+esac
