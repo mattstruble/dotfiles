@@ -664,8 +664,10 @@ in
         ".obsidian"
       ];
 
-      # Global attributes: the orchestrator's counted-lines check skips linguist-generated
-      # files in every repo. Repo-specific paths belong in <repo>/.git/info/attributes.
+      # Global attributes: the orchestrator's counted-lines check skips files marked
+      # linguist-generated (generated files) or orchestrator-uncounted (tests and test data)
+      # in every repo. Repo-specific paths belong in <repo>/.git/info/attributes.
+      # No CamelCase patterns (*Test.*): core.ignorecase is true on macOS, so they match latest.py.
       attributes = [
         "*.lock linguist-generated"
         "package-lock.json linguist-generated"
@@ -673,6 +675,21 @@ in
         "*.min.js linguist-generated"
         "*.min.css linguist-generated"
         "*.map linguist-generated"
+        "**/test/** orchestrator-uncounted"
+        "**/tests/** orchestrator-uncounted"
+        "**/__tests__/** orchestrator-uncounted"
+        "**/spec/** orchestrator-uncounted"
+        "**/*.Tests/** orchestrator-uncounted"
+        "**/testdata/** orchestrator-uncounted"
+        "**/fixtures/** orchestrator-uncounted"
+        "**/__snapshots__/** orchestrator-uncounted"
+        "*.snap orchestrator-uncounted"
+        "test_* orchestrator-uncounted"
+        "*_test.* orchestrator-uncounted"
+        "*.test.* orchestrator-uncounted"
+        "*_spec.* orchestrator-uncounted"
+        "*.spec.* orchestrator-uncounted"
+        "*.bats orchestrator-uncounted"
       ];
 
       signing = {
