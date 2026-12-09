@@ -63,7 +63,8 @@ in
       "Workspace.interfaceStyle" = "useTheme";
       "Workspace.usesPaneGlass" = false;
       "Workspace.paneDensity" = "comfortable";
-      "Workspace.tabStyle" = "vertical";
+      "Workspace.tabStyle" = "horizontal";
+      "Workspace.tabBarEdge" = "top";
       "Workspace.sidebarPosition" = "left";
       "Workspace.playsProgramActivitySounds" = false;
       "Workspace.showsProgramActivityNotifications" = false;
