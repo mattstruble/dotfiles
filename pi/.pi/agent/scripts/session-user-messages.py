@@ -9,7 +9,9 @@ Without --verify, prints one JSON line per user message, in timestamp order:
 {"session": ..., "timestamp": ..., "text": ...}. A leading skill block
 (<skill ...>...</skill>, which pi prepends for /skill:<name> <args>) is
 stripped and the user's own text after it is kept; a message that is only a
-skill block, and custom messages, are skipped.
+skill block, and custom messages, are skipped. The first user message after a
+`session-rotate-kickoff` entry (type custom or custom_message) is the model-
+authored rotation kickoff, not the user's words, and is skipped too.
 
 With --verify, reads a JSON list of {rule, quote, ...} and exits 1, naming each
 entry whose quote is not a verbatim substring of a user message.
@@ -32,6 +34,7 @@ import re
 import sys
 
 
+KICKOFF_MARKER = "session-rotate-kickoff"
 SKILL_BLOCK = re.compile(r"<skill\b[^>]*>.*?</skill>", re.DOTALL)
 
 
@@ -69,6 +72,7 @@ def read_session(path):
     """Return (header, user_messages) for one session file."""
     header = {}
     messages = []
+    skip_next_user = False
     with open(path, encoding="utf-8") as fh:
         for n, line in enumerate(fh, 1):
             line = line.strip()
@@ -84,10 +88,19 @@ def read_session(path):
             if entry.get("type") == "session":
                 header = entry
                 continue
+            if (
+                entry.get("type") in ("custom", "custom_message")
+                and entry.get("customType") == KICKOFF_MARKER
+            ):
+                skip_next_user = True
+                continue
             if entry.get("type") != "message":
                 continue
             msg = entry.get("message")
             if not isinstance(msg, dict) or msg.get("role") != "user":
+                continue
+            if skip_next_user:
+                skip_next_user = False
                 continue
             text = message_text(msg.get("content"))
             skill = SKILL_BLOCK.match(text)

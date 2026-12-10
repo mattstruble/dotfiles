@@ -295,5 +295,48 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(code, 0)
 
 
+class KickoffMarkerTests(unittest.TestCase):
+    def session(self, marker):
+        def user(ts, text):
+            return {
+                "type": "message",
+                "timestamp": ts,
+                "message": {"role": "user", "content": text},
+            }
+
+        entries = [{"type": "session", "id": "x"}]
+        if marker:
+            entries.append({"type": "custom", "customType": "session-rotate-kickoff", "timestamp": "2025-01-01T00:00:00Z"})
+        entries += [
+            user("2025-01-01T00:00:01Z", "<skill name=\"s\">body</skill>\n\nkickoff words"),
+            user("2025-01-01T00:00:02Z", "real user words"),
+        ]
+        return write_bytes(("\n".join(json.dumps(e) for e in entries) + "\n").encode())
+
+    def test_first_user_message_after_marker_skipped(self):
+        for kind in ("custom", "custom_message"):
+            s = self.session(True)
+            with open(s) as fh:
+                text = fh.read().replace('"custom"', f'"{kind}"')
+            with open(s, "w") as fh:
+                fh.write(text)
+            code, out, _ = run([s])
+            self.assertEqual(code, 0)
+            self.assertEqual([json.loads(l)["text"] for l in out.splitlines()], ["real user words"])
+
+    def test_without_marker_nothing_skipped(self):
+        _, out, _ = run([self.session(False)])
+        self.assertEqual(
+            [json.loads(l)["text"] for l in out.splitlines()], ["kickoff words", "real user words"]
+        )
+
+    def test_verify_rejects_quote_from_kickoff(self):
+        s = self.session(True)
+        code, _, _ = run([s, "--verify", write_proposals([{"rule": "r", "quote": "kickoff words"}])])
+        self.assertEqual(code, 1)
+        code, _, _ = run([s, "--verify", write_proposals([{"rule": "r", "quote": "real user words"}])])
+        self.assertEqual(code, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
