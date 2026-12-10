@@ -1,0 +1,6 @@
+{"type":"session","version":3,"id":"parent-sess","timestamp":"2025-01-01T10:00:00.000Z","cwd":"/tmp/synthetic"}
+{"type":"message","timestamp":"2025-01-01T10:00:01.000Z","message":{"role":"user","content":"<skill name=\"demo\">injected skill body</skill>"}}
+{"type":"message","timestamp":"2025-01-01T10:00:02.000Z","message":{"role":"user","content":"Parent first: always use tabs."}}
+{"type":"message","timestamp":"2025-01-01T10:00:03.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Assistant reply must not appear."}]}}
+{"type":"custom_message","timestamp":"2025-01-01T10:00:04.000Z","customType":"note","content":"Custom message must not appear."}
+{"type":"message","timestamp":"2025-01-01T10:00:05.000Z","message":{"role":"user","content":[{"type":"text","text":"Parent second: keep"},{"type":"text","text":"functions short."}]}}
