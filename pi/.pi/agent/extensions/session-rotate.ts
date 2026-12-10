@@ -8,11 +8,12 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 // right after compaction, counts as not needed).
 // Rotation starts a fresh session with fresh extension state: in-memory pending state of other
 // extensions (for example review-dispatch directives) is dropped.
-// The kickoff must be `/skill:<name> [args]` (max 500 chars); other text is rejected.
+// The kickoff must be `/skill:<name> [args]` (max 200 chars, up to 4 short identifier-like args)
+// naming a loaded skill; other text is rejected.
 
 const COMMAND = "session-rotate-now";
-const KICKOFF_RE = /^\/skill:[\w-]+( [^\n]*)?$/;
-const KICKOFF_MAX = 500;
+const KICKOFF_RE = /^\/skill:([\w-]+)((?: [\w.:\/#@=-]{1,64}){0,4})$/;
+const KICKOFF_MAX = 200;
 
 const text = (t: string, extra: Record<string, unknown> = {}) => ({
   content: [{ type: "text" as const, text: t }],
@@ -29,7 +30,7 @@ export default function (pi: ExtensionAPI) {
     label: "Rotate session",
     description:
       "Start a fresh session after this run settles and send `kickoff` there. " +
-      "`kickoff` must be `/skill:<name> [args]` (max 500 characters); anything else is rejected. " +
+      `\`kickoff\` must be \`/skill:<name> [args]\` (max ${KICKOFF_MAX} characters) naming a loaded skill; anything else is rejected. ` +
       "The new session starts with fresh extension state: in-memory pending state of other extensions " +
       "(such as review-dispatch directives) is dropped. " +
       "With minShare above 0, rotate only when context usage is at least that share of the window; " +
@@ -43,8 +44,11 @@ export default function (pi: ExtensionAPI) {
       required: ["kickoff"],
     },
     async execute(_id: string, params: { kickoff: string; minShare?: number }, _signal: any, _upd: any, ctx: any) {
-      if (typeof params.kickoff !== "string" || params.kickoff.length > KICKOFF_MAX || !KICKOFF_RE.test(params.kickoff))
+      const match = typeof params.kickoff === "string" && params.kickoff.length <= KICKOFF_MAX ? KICKOFF_RE.exec(params.kickoff) : null;
+      if (!match)
         return text(`Rejected: kickoff must match /skill:<name> [args] and be at most ${KICKOFF_MAX} characters.`);
+      const known = (pi.getCommands?.() ?? []).some((c: any) => c.source === "skill" && c.name === `skill:${match[1]}`);
+      if (!known) return text(`Rejected: unknown skill '${match[1]}'.`);
       const minShare = params.minShare ?? 0;
       if (minShare > 0) {
         const usage = ctx.getContextUsage?.();
@@ -74,8 +78,17 @@ export default function (pi: ExtensionAPI) {
       if (kickoff == null) return;
       const fail = (reason: string) => {
         const msg = `Session rotation failed: ${reason}`;
-        ctx.ui?.notify?.(msg, "error");
-        pi.sendMessage({ customType: "session-rotate", content: msg, display: true }, { triggerTurn: true });
+        // After newSession the old ctx and pi are stale and throw; report each way independently.
+        try {
+          ctx.ui?.notify?.(msg, "error");
+        } catch {
+          console.error(msg);
+        }
+        try {
+          pi.sendMessage({ customType: "session-rotate", content: msg, display: true }, { triggerTurn: true });
+        } catch {
+          console.error(msg);
+        }
       };
       try {
         const result = await ctx.newSession({
@@ -85,7 +98,7 @@ export default function (pi: ExtensionAPI) {
             // keep this handler on the stack for the whole new session.
             Promise.resolve(newCtx.sendUserMessage(kickoff, { expandPromptTemplates: true })).catch((err: unknown) => {
               try {
-                newCtx.ui?.notify?.(`Session rotation kickoff failed: ${String(err)}`, "error");
+                newCtx.ui?.notify?.(`Session rotation kickoff failed: ${err instanceof Error ? err.message : String(err)}`, "error");
               } catch {
                 // Best effort: the notify target may be gone with the session; nothing else to report to.
               }
@@ -94,7 +107,7 @@ export default function (pi: ExtensionAPI) {
         });
         if (result?.cancelled) fail("newSession was cancelled");
       } catch (err) {
-        fail(String((err as Error)?.message ?? err));
+        fail(err instanceof Error ? err.message : String(err));
       }
     },
   });
