@@ -111,6 +111,115 @@ class InputErrorTests(unittest.TestCase):
             self.assertIn("parentSession", err)
 
 
+def session_bytes(*messages, header=None):
+    lines = [json.dumps({"type": "session", "id": "x", **(header or {})})]
+    for ts, content in messages:
+        lines.append(
+            json.dumps(
+                {
+                    "type": "message",
+                    "timestamp": ts,
+                    "message": {"role": "user", "content": content},
+                }
+            )
+        )
+    return ("\n".join(lines) + "\n").encode()
+
+
+SKILL = '<skill name="x" location="/a/SKILL.md">\nbody text\n</skill>'
+
+
+class RobustnessTests(unittest.TestCase):
+    def test_skill_args_kept_and_verifiable(self):
+        s = write_bytes(session_bytes(("2025-01-01T00:00:00Z", SKILL + "\n\nprefer tabs always")))
+        code, out, _ = run([s])
+        self.assertEqual(code, 0)
+        self.assertEqual([json.loads(l)["text"] for l in out.splitlines()], ["prefer tabs always"])
+        p = write_proposals([{"rule": "r", "quote": "prefer tabs"}])
+        self.assertEqual(run([s, "--verify", p])[0], 0)
+        p = write_proposals([{"rule": "r", "quote": "body text"}])
+        self.assertEqual(run([s, "--verify", p])[0], 1)
+
+    def test_skill_only_message_skipped(self):
+        s = write_bytes(session_bytes(("2025-01-01T00:00:00Z", SKILL + "\n\n  \n")))
+        code, out, _ = run([s])
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "")
+
+    def test_null_text_block_skipped(self):
+        content = [{"type": "text", "text": None}, {"type": "text", "text": "kept"}]
+        s = write_bytes(session_bytes(("2025-01-01T00:00:00Z", content)))
+        code, out, _ = run([s])
+        self.assertEqual(code, 0)
+        self.assertEqual([json.loads(l)["text"] for l in out.splitlines()], ["kept"])
+
+    def test_bad_numeric_timestamps_do_not_crash(self):
+        for raw in ("NaN", "1e400", "-1e400", "9" * 40):
+            hdr = json.dumps({"type": "session", "id": "x"})
+            line = (
+                '{"type":"message","timestamp":%s,'
+                '"message":{"role":"user","content":"hi"}}' % raw
+            )
+            s = write_bytes((hdr + "\n" + line + "\n").encode())
+            code, out, _ = run([s])
+            self.assertEqual(code, 0, raw)
+            self.assertEqual(json.loads(out)["timestamp"], "")
+
+    def test_unexpected_exception_exits_two(self):
+        orig = sum_mod.collect
+        sum_mod.collect = lambda path: 1 / 0
+        try:
+            code, _, err = run([os.path.join(FIXTURES, "child.jsonl")])
+        finally:
+            sum_mod.collect = orig
+        self.assertEqual(code, 2)
+        self.assertIn("error", err)
+
+    def test_unencodable_output_exits_two_without_partial_output(self):
+        s = write_bytes(
+            session_bytes(
+                ("2025-01-01T00:00:00Z", "first"),
+                ("2025-01-02T00:00:00Z", "hi \ud800"),
+            )
+        )
+        raw = io.BytesIO()
+        stdout = io.TextIOWrapper(raw, encoding="utf-8", errors="strict")
+        err = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(err):
+            code = sum_mod.main([s])
+        self.assertEqual(code, 2)
+        self.assertIn("error", err.getvalue())
+        self.assertEqual(raw.getvalue(), b"")
+
+    def test_relative_parent_resolves_beside_child_not_cwd(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as other:
+            sub = os.path.join(d, "sessions")
+            os.mkdir(sub)
+            with open(os.path.join(sub, "parent.jsonl"), "wb") as fh:
+                fh.write(session_bytes(("2025-01-01T00:00:00Z", "from beside")))
+            # decoy at the cwd-relative location must not be used
+            with open(os.path.join(other, "parent.jsonl"), "wb") as fh:
+                fh.write(session_bytes(("2025-01-01T00:00:00Z", "from cwd")))
+            child = os.path.join(sub, "child.jsonl")
+            with open(child, "wb") as fh:
+                fh.write(
+                    session_bytes(
+                        ("2025-01-02T00:00:00Z", "child"),
+                        header={"parentSession": "parent.jsonl"},
+                    )
+                )
+            old = os.getcwd()
+            os.chdir(other)
+            try:
+                code, out, _ = run([child])
+            finally:
+                os.chdir(old)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [json.loads(l)["text"] for l in out.splitlines()], ["from beside", "child"]
+        )
+
+
 class VerifyTests(unittest.TestCase):
     def setUp(self):
         self.child = os.path.join(FIXTURES, "child.jsonl")

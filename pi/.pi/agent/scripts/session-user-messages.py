@@ -6,24 +6,33 @@ Usage:
   session-user-messages.py <session.jsonl> --verify <proposals.json>
 
 Without --verify, prints one JSON line per user message, in timestamp order:
-{"session": ..., "timestamp": ..., "text": ...}. Skill injections (text that
-starts with "<skill") and custom messages are skipped.
+{"session": ..., "timestamp": ..., "text": ...}. A leading skill block
+(<skill ...>...</skill>, which pi prepends for /skill:<name> <args>) is
+stripped and the user's own text after it is kept; a message that is only a
+skill block, and custom messages, are skipped.
 
 With --verify, reads a JSON list of {rule, quote, ...} and exits 1, naming each
 entry whose quote is not a verbatim substring of a user message.
+
+A relative parentSession is resolved against the directory of the session file
+that names it, never against the process working directory.
 
 Exit codes: 0 success; 1 some quotes are not verbatim; 2 input error (missing
 or unreadable session or proposals file, malformed proposals JSON, session
 file that is not valid UTF-8, proposals that are not a JSON list; with
 --verify, also a parent chain that is incomplete because an ancestor file is
-missing or a parentSession value is invalid). Dump mode only warns about an
-incomplete chain.
+missing or a parentSession value is invalid; any other unexpected failure while
+reading the input). Dump mode only warns about an incomplete chain.
 """
 import argparse
 import datetime
 import json
 import os
+import re
 import sys
+
+
+SKILL_BLOCK = re.compile(r"<skill\b[^>]*>.*?</skill>", re.DOTALL)
 
 
 def warn(msg):
@@ -35,9 +44,11 @@ def message_text(content):
         return content
     if isinstance(content, list):
         return "\n".join(
-            b.get("text", "")
+            b["text"]
             for b in content
-            if isinstance(b, dict) and b.get("type") == "text"
+            if isinstance(b, dict)
+            and b.get("type") == "text"
+            and isinstance(b.get("text"), str)
         )
     return ""
 
@@ -45,9 +56,12 @@ def message_text(content):
 def normalize_ts(ts):
     """Return an ISO-8601 string so numeric and string timestamps sort together."""
     if isinstance(ts, (int, float)):
-        return datetime.datetime.fromtimestamp(
-            ts / 1000, datetime.timezone.utc
-        ).isoformat()
+        try:
+            return datetime.datetime.fromtimestamp(
+                ts / 1000, datetime.timezone.utc
+            ).isoformat()
+        except (ValueError, OverflowError, OSError):
+            return ""
     return ts if isinstance(ts, str) else ""
 
 
@@ -76,7 +90,10 @@ def read_session(path):
             if not isinstance(msg, dict) or msg.get("role") != "user":
                 continue
             text = message_text(msg.get("content"))
-            if not text.strip() or text.startswith("<skill"):
+            skill = SKILL_BLOCK.match(text)
+            if skill:
+                text = text[skill.end():].lstrip()
+            if not text.strip():
                 continue
             messages.append(
                 {"timestamp": normalize_ts(entry.get("timestamp")), "text": text}
@@ -113,7 +130,7 @@ def collect(path):
             warn(f"{current}: parentSession is not a non-empty string; stopping")
             problem = f"{current}: parentSession is not a non-empty string: {parent!r}"
             break
-        if parent and not os.path.isabs(parent) and not os.path.exists(parent):
+        if parent and not os.path.isabs(parent):
             parent = os.path.join(os.path.dirname(current), parent)
         current = parent
     out.sort(key=lambda m: m["timestamp"])  # stable: file order on ties
@@ -158,13 +175,25 @@ def main(argv=None):
     except (OSError, UnicodeDecodeError) as e:
         print(f"error: cannot read session file: {e}", file=sys.stderr)
         return 2
+    except Exception as e:
+        print(f"error: unexpected failure reading session: {e!r}", file=sys.stderr)
+        return 2
     if args.verify:
         if problem:
             print(f"error: incomplete session chain: {problem}", file=sys.stderr)
             return 2
-        return verify(messages, args.verify)
-    for m in messages:
-        print(json.dumps(m, ensure_ascii=False))
+        try:
+            return verify(messages, args.verify)
+        except Exception as e:
+            print(f"error: unexpected failure verifying: {e!r}", file=sys.stderr)
+            return 2
+    try:
+        # One write: encoding failures happen before any output is emitted.
+        out = "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in messages)
+        sys.stdout.write(out)
+    except Exception as e:
+        print(f"error: cannot write output: {e!r}", file=sys.stderr)
+        return 2
     return 0
 
 
