@@ -764,6 +764,7 @@
                   "plan-critic-gate.ts"
                   "review-dispatch.ts"
                   "token-ledger.ts"
+                  "session-rotate.ts"
                   "preflight.ts"
                   "statusline.ts"
                 ]
