@@ -18,7 +18,7 @@ function setup() {
   } as any);
   const call = (usage: any, params: any) =>
     tool.execute("id", params, undefined, undefined, { getContextUsage: () => usage });
-  const settle = () => handlers.get("agent_settled")!({});
+  const settle = (e: any = {}) => handlers.get("agent_settled")!(e);
   const cmdName = () => [...commands.keys()][0];
   return { call, settle, sent, messages, commands, cmdName };
 }
@@ -28,7 +28,7 @@ const out = (r: any) => r.content[0].text as string;
 describe("session-rotate tool", () => {
   it("is not needed below minShare and records nothing", async () => {
     const t = setup();
-    const r = await t.call(u(200), { kickoff: "k", minShare: 0.5 });
+    const r = await t.call(u(200), { kickoff: "/skill:k", minShare: 0.5 });
     assert.match(out(r), /^not needed \(20\.0%\)$/);
     assert.equal(r.terminate, undefined);
     t.settle();
@@ -37,7 +37,7 @@ describe("session-rotate tool", () => {
 
   it("is not needed (unknown) when tokens are null and minShare > 0", async () => {
     const t = setup();
-    const r = await t.call(u(null), { kickoff: "k", minShare: 0.5 });
+    const r = await t.call(u(null), { kickoff: "/skill:k", minShare: 0.5 });
     assert.equal(out(r), "not needed (unknown)");
     t.settle();
     assert.equal(t.sent.length, 0);
@@ -45,7 +45,7 @@ describe("session-rotate tool", () => {
 
   it("minShare 0 records a request even with null tokens", async () => {
     const t = setup();
-    const r = await t.call(u(null), { kickoff: "k", minShare: 0 });
+    const r = await t.call(u(null), { kickoff: "/skill:k", minShare: 0 });
     assert.equal(r.terminate, true);
     t.settle();
     assert.equal(t.sent.length, 1);
@@ -53,12 +53,12 @@ describe("session-rotate tool", () => {
 
   it("minShare omitted behaves like 0", async () => {
     const t = setup();
-    assert.equal((await t.call(u(1), { kickoff: "k" })).terminate, true);
+    assert.equal((await t.call(u(1), { kickoff: "/skill:k" })).terminate, true);
   });
 
   it("records a request at or above minShare", async () => {
     const t = setup();
-    const r = await t.call(u(500), { kickoff: "k", minShare: 0.5 });
+    const r = await t.call(u(500), { kickoff: "/skill:k", minShare: 0.5 });
     assert.equal(r.terminate, true);
     t.settle();
     assert.equal(t.sent.length, 1);
@@ -70,7 +70,7 @@ describe("session-rotate dispatch", () => {
     const t = setup();
     t.settle();
     assert.equal(t.sent.length, 0);
-    await t.call(u(900), { kickoff: "k", minShare: 0.5 });
+    await t.call(u(900), { kickoff: "/skill:k", minShare: 0.5 });
     t.settle();
     assert.deepEqual(t.sent, [[`/${t.cmdName()}`, { expandPromptTemplates: true }]]);
   });
@@ -94,7 +94,7 @@ describe("session-rotate dispatch", () => {
 
   it("surfaces a kickoff rejection", async () => {
     const t = setup();
-    await t.call(u(900), { kickoff: "k", minShare: 0 });
+    await t.call(u(900), { kickoff: "/skill:k", minShare: 0 });
     const notes: string[] = [];
     const ctx = {
       sessionManager: { getSessionFile: () => "/p.jsonl" },
@@ -113,7 +113,7 @@ describe("session-rotate dispatch", () => {
 
   it("newSession failure produces a message with the error text", async () => {
     const t = setup();
-    await t.call(u(900), { kickoff: "k", minShare: 0 });
+    await t.call(u(900), { kickoff: "/skill:k", minShare: 0 });
     const ctx = {
       sessionManager: { getSessionFile: () => "/p.jsonl" },
       ui: { notify: () => {} },
@@ -124,17 +124,19 @@ describe("session-rotate dispatch", () => {
     await t.commands.get(t.cmdName()).handler("", ctx);
     assert.equal(t.messages.length, 1);
     assert.match(t.messages[0][0].content, /disk full/);
+    assert.equal(t.messages[0][1].triggerTurn, true);
   });
 
   it("cancelled newSession produces a message", async () => {
     const t = setup();
-    await t.call(u(900), { kickoff: "k", minShare: 0 });
+    await t.call(u(900), { kickoff: "/skill:k", minShare: 0 });
     const ctx = {
       sessionManager: { getSessionFile: () => "/p.jsonl" },
       newSession: async () => ({ cancelled: true }),
     };
     await t.commands.get(t.cmdName()).handler("", ctx);
     assert.match(t.messages[0][0].content, /cancelled/);
+    assert.equal(t.messages[0][1].triggerTurn, true);
   });
 
   it("command without a pending request does nothing", async () => {
@@ -142,5 +144,43 @@ describe("session-rotate dispatch", () => {
     let called = false;
     await t.commands.get(t.cmdName()).handler("", { newSession: async () => void (called = true) });
     assert.equal(called, false);
+  });
+});
+
+describe("session-rotate abort and kickoff validation", () => {
+  it("agent_settled with aborted clears the request and dispatches nothing", async () => {
+    const t = setup();
+    await t.call(u(900), { kickoff: "/skill:k", minShare: 0 });
+    t.settle({ aborted: true });
+    assert.equal(t.sent.length, 0);
+    t.settle();
+    assert.equal(t.sent.length, 0);
+  });
+
+  it("rejects a kickoff that is not /skill:<name> [args] and records nothing", async () => {
+    const t = setup();
+    for (const k of ["hello", "/compact", "/skill:", "/skill:x\n/other", " /skill:x"]) {
+      const r = await t.call(u(900), { kickoff: k });
+      assert.match(out(r), /^Rejected/);
+      assert.equal(r.terminate, undefined);
+    }
+    t.settle();
+    assert.equal(t.sent.length, 0);
+  });
+
+  it("rejects a kickoff longer than 500 characters", async () => {
+    const t = setup();
+    const r = await t.call(u(900), { kickoff: "/skill:x " + "a".repeat(492) });
+    assert.match(out(r), /^Rejected/);
+    t.settle();
+    assert.equal(t.sent.length, 0);
+    const ok = await t.call(u(900), { kickoff: "/skill:x " + "a".repeat(491) });
+    assert.equal(ok.terminate, true);
+  });
+
+  it("accepts a skill kickoff with args", async () => {
+    const t = setup();
+    const r = await t.call(u(900), { kickoff: "/skill:orchestrator dotfiles-i7e rotated-at=abc123 waves=2" });
+    assert.equal(r.terminate, true);
   });
 });

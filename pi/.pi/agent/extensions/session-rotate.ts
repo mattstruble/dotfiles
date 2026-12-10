@@ -6,8 +6,13 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 // starts a child session and sends the kickoff there. minShare 0 always rotates; above 0 it
 // rotates only when context usage is at least that share of the window (unknown usage, e.g.
 // right after compaction, counts as not needed).
+// Rotation starts a fresh session with fresh extension state: in-memory pending state of other
+// extensions (for example review-dispatch directives) is dropped.
+// The kickoff must be `/skill:<name> [args]` (max 500 chars); other text is rejected.
 
 const COMMAND = "session-rotate-now";
+const KICKOFF_RE = /^\/skill:[\w-]+( [^\n]*)?$/;
+const KICKOFF_MAX = 500;
 
 const text = (t: string, extra: Record<string, unknown> = {}) => ({
   content: [{ type: "text" as const, text: t }],
@@ -23,7 +28,10 @@ export default function (pi: ExtensionAPI) {
     name: "session_rotate",
     label: "Rotate session",
     description:
-      "Start a fresh session after this run settles and send `kickoff` there (slash commands and skills expand). " +
+      "Start a fresh session after this run settles and send `kickoff` there. " +
+      "`kickoff` must be `/skill:<name> [args]` (max 500 characters); anything else is rejected. " +
+      "The new session starts with fresh extension state: in-memory pending state of other extensions " +
+      "(such as review-dispatch directives) is dropped. " +
       "With minShare above 0, rotate only when context usage is at least that share of the window; " +
       "otherwise the call returns 'not needed'. minShare 0 always rotates. Call it as the last action of a run.",
     parameters: {
@@ -35,6 +43,8 @@ export default function (pi: ExtensionAPI) {
       required: ["kickoff"],
     },
     async execute(_id: string, params: { kickoff: string; minShare?: number }, _signal: any, _upd: any, ctx: any) {
+      if (typeof params.kickoff !== "string" || params.kickoff.length > KICKOFF_MAX || !KICKOFF_RE.test(params.kickoff))
+        return text(`Rejected: kickoff must match /skill:<name> [args] and be at most ${KICKOFF_MAX} characters.`);
       const minShare = params.minShare ?? 0;
       if (minShare > 0) {
         const usage = ctx.getContextUsage?.();
@@ -47,8 +57,12 @@ export default function (pi: ExtensionAPI) {
     },
   } as any);
 
-  pi.on("agent_settled", () => {
+  pi.on("agent_settled", (event: any) => {
     if (pendingKickoff == null) return;
+    if (event?.aborted) {
+      pendingKickoff = null;
+      return;
+    }
     pi.sendUserMessage(`/${COMMAND}`, { expandPromptTemplates: true });
   });
 
@@ -61,7 +75,7 @@ export default function (pi: ExtensionAPI) {
       const fail = (reason: string) => {
         const msg = `Session rotation failed: ${reason}`;
         ctx.ui?.notify?.(msg, "error");
-        pi.sendMessage({ customType: "session-rotate", content: msg, display: true }, { triggerTurn: false });
+        pi.sendMessage({ customType: "session-rotate", content: msg, display: true }, { triggerTurn: true });
       };
       try {
         const result = await ctx.newSession({
@@ -72,7 +86,9 @@ export default function (pi: ExtensionAPI) {
             Promise.resolve(newCtx.sendUserMessage(kickoff, { expandPromptTemplates: true })).catch((err: unknown) => {
               try {
                 newCtx.ui?.notify?.(`Session rotation kickoff failed: ${String(err)}`, "error");
-              } catch {}
+              } catch {
+                // Best effort: the notify target may be gone with the session; nothing else to report to.
+              }
             });
           },
         });
