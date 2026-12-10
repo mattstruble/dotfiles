@@ -318,7 +318,6 @@
       };
 
       spaces.default = {
-        id = "0af700c8-663d-4382-a999-4c4531e997fe";
         position = 1000;
         theme = {
           type = "gradient";
