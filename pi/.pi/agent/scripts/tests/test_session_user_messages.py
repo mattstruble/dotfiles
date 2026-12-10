@@ -145,6 +145,46 @@ class VerifyTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("skill", err)
 
+    def test_missing_parent_exits_two_naming_ancestor(self):
+        p = write_proposals([{"rule": "r", "quote": "never said"}])
+        code, _, err = run([os.path.join(FIXTURES, "orphan.jsonl"), "--verify", p])
+        self.assertEqual(code, 2)
+        self.assertIn("does-not-exist.jsonl", err)
+        self.assertNotIn("FAIL", err)
+
+    def test_non_string_parent_session_exits_two(self):
+        p = write_proposals([{"rule": "r", "quote": "hello"}])
+        for bad in (5, ["a"], {"a": 1}, ""):
+            hdr = json.dumps({"type": "session", "id": "x", "parentSession": bad})
+            msg = json.dumps(
+                {
+                    "type": "message",
+                    "timestamp": "2025-01-01T00:00:00Z",
+                    "message": {"role": "user", "content": "hello"},
+                }
+            )
+            s = write_bytes((hdr + "\n" + msg + "\n").encode())
+            code, _, err = run([s, "--verify", p])
+            self.assertEqual(code, 2)
+            self.assertIn("parentSession", err)
+            self.assertNotIn("FAIL", err)
+
+    def test_parent_cycle_is_not_incomplete(self):
+        s = write_bytes(b"")
+        hdr = json.dumps({"type": "session", "id": "x", "parentSession": s})
+        msg = json.dumps(
+            {
+                "type": "message",
+                "timestamp": "2025-01-01T00:00:00Z",
+                "message": {"role": "user", "content": "hello"},
+            }
+        )
+        with open(s, "w") as fh:
+            fh.write(hdr + "\n" + msg + "\n")
+        p = write_proposals([{"rule": "r", "quote": "hello"}])
+        code, _, _ = run([s, "--verify", p])
+        self.assertEqual(code, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

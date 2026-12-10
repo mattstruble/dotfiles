@@ -14,7 +14,10 @@ entry whose quote is not a verbatim substring of a user message.
 
 Exit codes: 0 success; 1 some quotes are not verbatim; 2 input error (missing
 or unreadable session or proposals file, malformed proposals JSON, session
-file that is not valid UTF-8, proposals that are not a JSON list).
+file that is not valid UTF-8, proposals that are not a JSON list; with
+--verify, also a parent chain that is incomplete because an ancestor file is
+missing or a parentSession value is invalid). Dump mode only warns about an
+incomplete chain.
 """
 import argparse
 import datetime
@@ -82,8 +85,14 @@ def read_session(path):
 
 
 def collect(path):
-    """Walk parentSession links from path to the root; return sorted messages."""
+    """Walk parentSession links from path to the root.
+
+    Return (messages sorted by timestamp, problem). problem is None when the
+    chain is complete (a parentSession cycle counts as complete), else a string
+    naming the first missing ancestor or invalid parentSession.
+    """
     out = []
+    problem = None
     seen = set()
     current = path
     while current:
@@ -94,6 +103,7 @@ def collect(path):
         seen.add(real)
         if not os.path.isfile(current):
             warn(f"parent session file not found: {current}")
+            problem = f"parent session file not found: {current}"
             break
         header, messages = read_session(current)
         label = header.get("id") or os.path.splitext(os.path.basename(current))[0]
@@ -101,12 +111,13 @@ def collect(path):
         parent = header.get("parentSession")
         if parent is not None and (not isinstance(parent, str) or not parent):
             warn(f"{current}: parentSession is not a non-empty string; stopping")
+            problem = f"{current}: parentSession is not a non-empty string: {parent!r}"
             break
         if parent and not os.path.isabs(parent) and not os.path.exists(parent):
             parent = os.path.join(os.path.dirname(current), parent)
         current = parent
     out.sort(key=lambda m: m["timestamp"])  # stable: file order on ties
-    return out
+    return out, problem
 
 
 def verify(messages, proposals_path):
@@ -143,11 +154,14 @@ def main(argv=None):
         print(f"error: session file not found: {args.session}", file=sys.stderr)
         return 2
     try:
-        messages = collect(args.session)
+        messages, problem = collect(args.session)
     except (OSError, UnicodeDecodeError) as e:
         print(f"error: cannot read session file: {e}", file=sys.stderr)
         return 2
     if args.verify:
+        if problem:
+            print(f"error: incomplete session chain: {problem}", file=sys.stderr)
+            return 2
         return verify(messages, args.verify)
     for m in messages:
         print(json.dumps(m, ensure_ascii=False))
