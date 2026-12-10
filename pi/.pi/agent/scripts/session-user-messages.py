@@ -11,6 +11,10 @@ starts with "<skill") and custom messages are skipped.
 
 With --verify, reads a JSON list of {rule, quote, ...} and exits 1, naming each
 entry whose quote is not a verbatim substring of a user message.
+
+Exit codes: 0 success; 1 some quotes are not verbatim; 2 input error (missing
+or unreadable session or proposals file, malformed proposals JSON, session
+file that is not valid UTF-8, proposals that are not a JSON list).
 """
 import argparse
 import datetime
@@ -95,6 +99,9 @@ def collect(path):
         label = header.get("id") or os.path.splitext(os.path.basename(current))[0]
         out.extend({"session": label, **m} for m in messages)
         parent = header.get("parentSession")
+        if parent is not None and (not isinstance(parent, str) or not parent):
+            warn(f"{current}: parentSession is not a non-empty string; stopping")
+            break
         if parent and not os.path.isabs(parent) and not os.path.exists(parent):
             parent = os.path.join(os.path.dirname(current), parent)
         current = parent
@@ -103,8 +110,12 @@ def collect(path):
 
 
 def verify(messages, proposals_path):
-    with open(proposals_path, encoding="utf-8") as fh:
-        proposals = json.load(fh)
+    try:
+        with open(proposals_path, encoding="utf-8") as fh:
+            proposals = json.load(fh)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        print(f"error: cannot read proposals {proposals_path}: {e}", file=sys.stderr)
+        return 2
     if not isinstance(proposals, list):
         print("error: proposals must be a JSON list", file=sys.stderr)
         return 2
@@ -131,7 +142,11 @@ def main(argv=None):
     if not os.path.isfile(args.session):
         print(f"error: session file not found: {args.session}", file=sys.stderr)
         return 2
-    messages = collect(args.session)
+    try:
+        messages = collect(args.session)
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"error: cannot read session file: {e}", file=sys.stderr)
+        return 2
     if args.verify:
         return verify(messages, args.verify)
     for m in messages:

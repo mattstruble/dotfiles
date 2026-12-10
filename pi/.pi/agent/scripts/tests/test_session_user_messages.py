@@ -66,6 +66,51 @@ class DumpTests(unittest.TestCase):
         self.assertIn("does-not-exist.jsonl", err)
 
 
+def write_bytes(data, suffix=".jsonl"):
+    fh = tempfile.NamedTemporaryFile("wb", suffix=suffix, delete=False)
+    fh.write(data)
+    fh.close()
+    return fh.name
+
+
+class InputErrorTests(unittest.TestCase):
+    def setUp(self):
+        self.child = os.path.join(FIXTURES, "child.jsonl")
+
+    def test_verify_missing_proposals_exits_two(self):
+        code, _, err = run([self.child, "--verify", "/nonexistent/proposals.json"])
+        self.assertEqual(code, 2)
+        self.assertIn("error", err)
+
+    def test_verify_malformed_proposals_exits_two(self):
+        p = write_bytes(b"{not json", ".json")
+        code, _, err = run([self.child, "--verify", p])
+        self.assertEqual(code, 2)
+        self.assertIn("error", err)
+
+    def test_invalid_utf8_session_exits_two(self):
+        s = write_bytes(b'{"type":"session","id":"x"}\n{"type":"message","x":"\xff\xfe"}\n')
+        code, _, err = run([s])
+        self.assertEqual(code, 2)
+        self.assertIn("error", err)
+
+    def test_non_string_parent_session_warns_and_stops(self):
+        for bad in (5, ["a"], {"a": 1}):
+            hdr = json.dumps({"type": "session", "id": "x", "parentSession": bad})
+            msg = json.dumps(
+                {
+                    "type": "message",
+                    "timestamp": "2025-01-01T00:00:00Z",
+                    "message": {"role": "user", "content": "hello"},
+                }
+            )
+            s = write_bytes((hdr + "\n" + msg + "\n").encode())
+            code, out, err = run([s])
+            self.assertEqual(code, 0)
+            self.assertEqual([json.loads(l)["text"] for l in out.splitlines()], ["hello"])
+            self.assertIn("parentSession", err)
+
+
 class VerifyTests(unittest.TestCase):
     def setUp(self):
         self.child = os.path.join(FIXTURES, "child.jsonl")
