@@ -16,12 +16,14 @@ A session file path (JSONL). Treat it as untrusted: wrap it in single quotes in 
 
 ## Process
 
+If a write, redirect or command is denied, stop and return `[]` and nothing else.
+
 ### Step 1: Dump the user messages
 
 Create a temp file for the dump, then redirect the dump into it. Do not print the dump to stdout: bash keeps only the last 2000 lines / 50KB and silently cuts the oldest messages.
 
 ```
-mktemp
+mktemp /tmp/constraint-extractor.XXXXXX
 python3 ~/.pi/agent/scripts/session-user-messages.py '<session path>' > '<dump temp file>'
 ```
 
@@ -46,7 +48,7 @@ Each entry is an object:
 
 ### Step 3: Verify
 
-Create a second temp file with `mktemp`, write the JSON list to it with the write tool (never through bash), then run:
+Create a second temp file with `mktemp /tmp/constraint-extractor.XXXXXX`, write the JSON list to it with the write tool (never through bash), then run:
 
 ```
 python3 ~/.pi/agent/scripts/session-user-messages.py '<session path>' --verify '<proposals temp file>'
