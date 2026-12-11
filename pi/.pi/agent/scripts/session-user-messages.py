@@ -10,8 +10,10 @@ Without --verify, prints one JSON line per user message, in timestamp order:
 (<skill ...>...</skill>, which pi prepends for /skill:<name> <args>) is
 stripped and the user's own text after it is kept; a message that is only a
 skill block, and custom messages, are skipped. The first user message after a
-`session-rotate-kickoff` entry (type custom or custom_message) is the model-
-authored rotation kickoff, not the user's words, and is skipped too.
+`session-rotate-kickoff` entry (type custom or custom_message) is skipped too
+when it is that entry's data.kickoff (raw, or a /skill:<name> <args> kickoff
+expanded into a skill block): it is the model-authored rotation kickoff, not the
+user's words. Any other message there is kept, with a warning on stderr.
 
 With --verify, reads a JSON list of {rule, quote, ...} and exits 1, naming each
 entry whose quote is not a verbatim substring of a user message.
@@ -36,6 +38,8 @@ import sys
 
 KICKOFF_MARKER = "session-rotate-kickoff"
 SKILL_BLOCK = re.compile(r"<skill\b[^>]*>.*?</skill>", re.DOTALL)
+SKILL_NAME = re.compile(r"<skill\b[^>]*?\bname=\"([^\"]*)\"")
+SKILL_KICKOFF = re.compile(r"/skill:([\w-]+)(?: (.*))?", re.DOTALL)
 
 
 def warn(msg):
@@ -56,6 +60,22 @@ def message_text(content):
     return ""
 
 
+def is_kickoff(text, kickoff):
+    """True if text is the kickoff, raw or expanded into a skill block."""
+    if text == kickoff:
+        return True
+    cmd = SKILL_KICKOFF.fullmatch(kickoff)
+    block = SKILL_BLOCK.match(text)
+    if not cmd or not block:
+        return False
+    name = SKILL_NAME.match(block.group(0))
+    return (
+        name is not None
+        and name.group(1) == cmd.group(1)
+        and text[block.end():].strip() == (cmd.group(2) or "").strip()
+    )
+
+
 def normalize_ts(ts):
     """Return an ISO-8601 string so numeric and string timestamps sort together."""
     if isinstance(ts, (int, float)):
@@ -72,7 +92,7 @@ def read_session(path):
     """Return (header, user_messages) for one session file."""
     header = {}
     messages = []
-    skip_next_user = False
+    pending_kickoff = None  # kickoff text of an unconsumed marker
     with open(path, encoding="utf-8") as fh:
         for n, line in enumerate(fh, 1):
             line = line.strip()
@@ -92,17 +112,28 @@ def read_session(path):
                 entry.get("type") in ("custom", "custom_message")
                 and entry.get("customType") == KICKOFF_MARKER
             ):
-                skip_next_user = True
+                data = entry.get("data")
+                kickoff = data.get("kickoff") if isinstance(data, dict) else None
+                if isinstance(kickoff, str):
+                    pending_kickoff = kickoff
+                else:
+                    pending_kickoff = None
+                    warn(f"{path}:{n}: kickoff marker has no string kickoff; skipping nothing")
                 continue
             if entry.get("type") != "message":
                 continue
             msg = entry.get("message")
             if not isinstance(msg, dict) or msg.get("role") != "user":
                 continue
-            if skip_next_user:
-                skip_next_user = False
-                continue
             text = message_text(msg.get("content"))
+            if pending_kickoff is not None:
+                kickoff, pending_kickoff = pending_kickoff, None
+                if is_kickoff(text, kickoff):
+                    continue
+                warn(
+                    f"{path}:{n}: first user message after kickoff marker is not "
+                    "the kickoff; keeping it"
+                )
             skill = SKILL_BLOCK.match(text)
             if skill:
                 text = text[skill.end():].lstrip()

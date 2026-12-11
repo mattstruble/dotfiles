@@ -296,7 +296,13 @@ class VerifyTests(unittest.TestCase):
 
 
 class KickoffMarkerTests(unittest.TestCase):
-    def session(self, marker):
+    KICKOFF = "/skill:epic-run dotfiles-i7e rotated-at=abc waves=2"
+    EXPANDED = (
+        '<skill name="epic-run" location="/x/SKILL.md">\nbody\n</skill>\n\n'
+        "dotfiles-i7e rotated-at=abc waves=2"
+    )
+
+    def session(self, first, kind="custom", data=None, marker=True):
         def user(ts, text):
             return {
                 "type": "message",
@@ -306,35 +312,71 @@ class KickoffMarkerTests(unittest.TestCase):
 
         entries = [{"type": "session", "id": "x"}]
         if marker:
-            entries.append({"type": "custom", "customType": "session-rotate-kickoff", "timestamp": "2025-01-01T00:00:00Z"})
+            m = {"type": kind, "customType": "session-rotate-kickoff", "timestamp": "2025-01-01T00:00:00Z"}
+            m["data"] = {"kickoff": self.KICKOFF} if data is None else data
+            entries.append(m)
         entries += [
-            user("2025-01-01T00:00:01Z", "<skill name=\"s\">body</skill>\n\nkickoff words"),
+            user("2025-01-01T00:00:01Z", first),
             user("2025-01-01T00:00:02Z", "real user words"),
         ]
         return write_bytes(("\n".join(json.dumps(e) for e in entries) + "\n").encode())
 
-    def test_first_user_message_after_marker_skipped(self):
+    def texts(self, s):
+        code, out, err = run([s])
+        self.assertEqual(code, 0)
+        return [json.loads(l)["text"] for l in out.splitlines()], err
+
+    def test_raw_kickoff_skipped(self):
         for kind in ("custom", "custom_message"):
-            s = self.session(True)
-            with open(s) as fh:
-                text = fh.read().replace('"custom"', f'"{kind}"')
-            with open(s, "w") as fh:
-                fh.write(text)
-            code, out, _ = run([s])
-            self.assertEqual(code, 0)
-            self.assertEqual([json.loads(l)["text"] for l in out.splitlines()], ["real user words"])
+            texts, err = self.texts(self.session(self.KICKOFF, kind))
+            self.assertEqual(texts, ["real user words"])
+            self.assertEqual(err, "")
+
+    def test_expanded_skill_block_kickoff_skipped(self):
+        texts, err = self.texts(self.session(self.EXPANDED))
+        self.assertEqual(texts, ["real user words"])
+        self.assertEqual(err, "")
+
+    def test_skill_block_with_other_name_or_args_kept(self):
+        for first in (
+            self.EXPANDED.replace('name="epic-run"', 'name="other"'),
+            self.EXPANDED.replace("waves=2", "waves=3"),
+        ):
+            texts, err = self.texts(self.session(first))
+            self.assertEqual(len(texts), 2)
+            self.assertIn("not the kickoff", err)
+
+    def test_non_matching_message_kept_with_warning(self):
+        texts, err = self.texts(self.session("failed send; user typed this"))
+        self.assertEqual(texts, ["failed send; user typed this", "real user words"])
+        self.assertIn("warning", err)
+        self.assertIn("not the kickoff", err)
+
+    def test_skip_cleared_after_first_user_message(self):
+        texts, _ = self.texts(self.session("something else"))
+        self.assertIn("real user words", texts)
+
+    def test_marker_without_string_kickoff_skips_nothing_and_warns(self):
+        for data in ({}, {"kickoff": 5}, "x"):
+            texts, err = self.texts(self.session(self.KICKOFF, data=data))
+            self.assertEqual(texts, [self.KICKOFF, "real user words"])
+            self.assertIn("no string kickoff", err)
 
     def test_without_marker_nothing_skipped(self):
-        _, out, _ = run([self.session(False)])
-        self.assertEqual(
-            [json.loads(l)["text"] for l in out.splitlines()], ["kickoff words", "real user words"]
-        )
+        texts, err = self.texts(self.session("kickoff words", marker=False))
+        self.assertEqual(texts, ["kickoff words", "real user words"])
+        self.assertEqual(err, "")
 
     def test_verify_rejects_quote_from_kickoff(self):
-        s = self.session(True)
-        code, _, _ = run([s, "--verify", write_proposals([{"rule": "r", "quote": "kickoff words"}])])
+        s = self.session(self.KICKOFF)
+        code, _, _ = run([s, "--verify", write_proposals([{"rule": "r", "quote": "waves=2"}])])
         self.assertEqual(code, 1)
         code, _, _ = run([s, "--verify", write_proposals([{"rule": "r", "quote": "real user words"}])])
+        self.assertEqual(code, 0)
+
+    def test_verify_accepts_quote_from_kept_message(self):
+        s = self.session("failed send; user typed this")
+        code, _, _ = run([s, "--verify", write_proposals([{"rule": "r", "quote": "user typed this"}])])
         self.assertEqual(code, 0)
 
 
