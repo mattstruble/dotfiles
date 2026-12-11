@@ -213,6 +213,7 @@ in
               readability-reviewer = "mjolnir/qwen3.8-flash-next";
               security-reviewer = "mjolnir/qwen3.8-flash-next";
               probe = "mjolnir/qwen3.8-flash-next";
+              constraint-extractor = "mjolnir/qwen3.8-flash-next";
               ticket-auditor = "mjolnir/qwen3.8-flash-next";
               epic-auditor = "mjolnir/swift-qwen3.8-27b";
             };

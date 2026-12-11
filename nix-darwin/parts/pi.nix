@@ -916,6 +916,10 @@
           # pi-subagents skips symlinked entries (Dirent.isFile() is false for them).
           ".pi/agent/agents".source = mkLink "${path}/pi/.pi/agent/agents";
 
+          # Session dump/verify script, run by the constraint-extractor profile at this path.
+          ".pi/agent/scripts/session-user-messages.py".source =
+            mkLink "${path}/pi/.pi/agent/scripts/session-user-messages.py";
+
           # pi-dynamic-workflows: tiers from the per-host model map; no auto-run on the word "workflow".
           # One tier per role (coder, reviewers, auditors) plus small/medium/big, so workflow
           # scripts route each role the same way pi-subagents' agentOverrides do.
