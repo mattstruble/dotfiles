@@ -79,6 +79,29 @@ describe("session-rotate dispatch", () => {
     assert.deepEqual(t.sent, [[`/${t.cmdName()}`, { expandPromptTemplates: true }]]);
   });
 
+  it("a recorded rotation calls newSession and sends nothing until agent_settled", async () => {
+    // Models a rotation requested during a turn still running a blocking foreground workflow:
+    // pi emits agent_settled only after the whole turn ends.
+    const t = setup();
+    const r = await t.call(u(null), { kickoff: "/skill:x 1", minShare: 0 });
+    assert.equal(r.terminate, true);
+    let newSessionCalls = 0;
+    const ctx = {
+      sessionManager: { getSessionFile: () => "/p.jsonl" },
+      newSession: async () => (newSessionCalls++, { cancelled: false }),
+    };
+    assert.equal(newSessionCalls, 0);
+    assert.equal(t.sent.length, 0);
+    assert.equal(t.messages.length, 0);
+    t.settle();
+    assert.deepEqual(t.sent, [[`/${t.cmdName()}`, { expandPromptTemplates: true }]]);
+    assert.equal(newSessionCalls, 0, "settle only dispatches the command");
+    await t.commands.get(t.cmdName()).handler("", ctx);
+    assert.equal(newSessionCalls, 1);
+    t.settle();
+    assert.equal(t.sent.length, 1, "rotation is dispatched once");
+  });
+
   it("command does not await the kickoff run", async () => {
     const t = setup();
     await t.call(u(900), { kickoff: "/skill:x 1", minShare: 0 });
