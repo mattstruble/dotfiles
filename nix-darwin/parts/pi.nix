@@ -72,9 +72,13 @@
         // lib.optionalAttrs webSearch.allowHttpBaseUrls { allowHttpBaseUrls = true; };
 
       # Spec list of the pi packages; `npm:<name>[@<version>]`.
+      # pi-caffeinate is excluded off-Darwin: its inhibitor is macOS
+      # caffeinate, matching the pi-npm package's withCaffeinate filter.
       npmSpecs = [
         "npm:@gotgenes/pi-permission-system"
+      ] ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
         "npm:@narumitw/pi-caffeinate"
+      ] ++ [
         "npm:@nicknisi/pi-session-name@0.4.1"
         "npm:@dreki-gg/pi-lsp"
         "npm:@quintinshaw/pi-dynamic-workflows"
