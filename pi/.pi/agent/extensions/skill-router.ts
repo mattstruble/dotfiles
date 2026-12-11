@@ -30,7 +30,16 @@ interface RouterConfig {
   catalog: string;
   maxSkillsPerTurn: number;
   maxSkillsPerTask: number;
+  /**
+   * Child role -> skill types the router may inject into that role. A skill
+   * with no `type` is always allowed. Roles absent from the table and the main
+   * session are unrestricted.
+   */
+  roleTypes: Record<string, string[]>;
 }
+
+/** Values the top-level `type` of a skill may take; the role table is validated against them. */
+const SKILL_TYPES = ["design", "process", "reference", "technique"];
 
 const DEFAULT_CONFIG: RouterConfig = {
   mode: "inject",
@@ -39,6 +48,7 @@ const DEFAULT_CONFIG: RouterConfig = {
   catalog: "~/.pi/agent/skill-profiles/all",
   maxSkillsPerTurn: 2,
   maxSkillsPerTask: 3,
+  roleTypes: {},
 };
 
 function expandTilde(p: string): string {
@@ -61,7 +71,7 @@ function loadConfig(): RouterConfig {
       }
       return { ...DEFAULT_CONFIG };
     }
-    const cfg: RouterConfig = { ...DEFAULT_CONFIG };
+    const cfg: RouterConfig = { ...DEFAULT_CONFIG, roleTypes: {} };
     const badFields: string[] = [];
 
     // mode
@@ -104,6 +114,25 @@ function loadConfig(): RouterConfig {
       cfg.timeoutMs = raw.timeoutMs;
     } else if (raw.timeoutMs !== undefined) {
       badFields.push("timeoutMs");
+    }
+
+    // roleTypes: { role: [allowed skill types] }; an invalid entry is dropped
+    // (that role stays unrestricted) and named in the warning.
+    if (raw.roleTypes !== undefined) {
+      if (typeof raw.roleTypes === "object" && raw.roleTypes !== null && !Array.isArray(raw.roleTypes)) {
+        for (const [role, types] of Object.entries(raw.roleTypes)) {
+          if (
+            role.length > 0 && Array.isArray(types) &&
+            types.every((t) => typeof t === "string" && SKILL_TYPES.includes(t))
+          ) {
+            cfg.roleTypes[role] = [...(types as string[])];
+          } else {
+            badFields.push(`roleTypes.${role}`);
+          }
+        }
+      } else {
+        badFields.push("roleTypes");
+      }
     }
 
     // Report all invalid fields in one warning
@@ -375,6 +404,8 @@ interface CatalogEntry {
   routePaths?: string;
   routeCommands?: string;
   manual: boolean;
+  /** Top-level frontmatter `type` (process, design, ...); undefined when absent. */
+  type?: string;
   /** Compiled route-prompt matcher; undefined when absent or invalid. */
   keywords?: RegExp;
 }
@@ -555,6 +586,7 @@ function loadCatalog(catalogDir?: string): Map<string, CatalogEntry> {
           routePaths: meta["route-paths"],
           routeCommands: meta["route-commands"],
           manual: fm["disable-model-invocation"] === true,
+          type: typeof fm.type === "string" && fm.type.trim() ? fm.type.trim() : undefined,
         };
         if (entry.routePrompt !== undefined) {
           try {
@@ -1197,6 +1229,54 @@ async function kevThenRules(
   }
 }
 
+// ── Child roles ─────────────────────────────────────────────────────
+
+/** True when the role table lets `role` receive this skill. Unknown roles, no role and untyped skills pass. */
+function skillAllowedForRole(entry: CatalogEntry | undefined, role: string | undefined, cfg: RouterConfig): boolean {
+  if (!role || !entry?.type) return true;
+  const table = cfg.roleTypes;
+  if (!table || !Object.prototype.hasOwnProperty.call(table, role)) return true;
+  return table[role].includes(entry.type);
+}
+
+/** Drop hits the role may not receive. Mutates and returns `hits`. */
+function dropDisallowedHits(
+  hits: Map<string, number>,
+  catalog: Map<string, CatalogEntry>,
+  roles: Iterable<string>,
+  cfg: RouterConfig,
+): Map<string, number> {
+  const list = [...roles];
+  if (list.length === 0) return hits;
+  for (const name of [...hits.keys()]) {
+    if (!list.every((r) => skillAllowedForRole(catalog.get(name), r, cfg))) hits.delete(name);
+  }
+  return hits;
+}
+
+/**
+ * Role of the child session this before_agent_start runs in, or undefined for
+ * the main session and for roles outside the table. Sources:
+ *  - workflow agent() children: the prompt carries `Task label: <label>` (labels
+ *    are `<agentType>:<id>...` in the orchestrator scripts) or, for an agentType
+ *    with no profile, `Act as workflow subagent type: <agentType>`; the persisted
+ *    session name is `workflow:<runId> <label>`.
+ *  - pi-subagents children: the session name is `<agent>` or `<agent>: <excerpt>`.
+ * Only names in the role table count.
+ */
+function resolveChildRole(prompt: string, sessionName: string | undefined, cfg: RouterConfig): string | undefined {
+  const table = cfg.roleTypes;
+  if (!table) return undefined;
+  const known = (c: string | undefined): string | undefined =>
+    c && Object.prototype.hasOwnProperty.call(table, c) ? c : undefined;
+  const head = (s: string) => s.match(/^[^\s:]+/)?.[0];
+  const label = prompt.match(/^Task label: *(\S.*)$/m)?.[1];
+  const agentType = prompt.match(/^Act as workflow subagent type: *(\S+)/m)?.[1];
+  const name = sessionName?.trim();
+  const wf = name?.match(/^workflow:\S+ +(.+)$/)?.[1];
+  return known(label && head(label)) ?? known(agentType) ?? known(wf && head(wf)) ?? known(name && head(name));
+}
+
 // ── Subagent task routing ───────────────────────────────────────────
 
 /** Collect every object carrying a string `task` from single, tasks[] and chain (incl. parallel) shapes. */
@@ -1246,6 +1326,18 @@ async function routeSubagentSkills(
   const cwdRaw = ctx?.cwd ?? process.cwd();
   const cwd = cwdRaw.replace(process.env.HOME ?? "", "~");
 
+  // The `skill` field is call-wide, so a skill is named only when every
+  // restricted role in the call may receive it.
+  const callRoles = new Set<string>();
+  for (const t of tasks) {
+    const a = typeof t.agent === "string" ? t.agent : input.agent;
+    if (typeof a === "string" && _config.roleTypes && Object.prototype.hasOwnProperty.call(_config.roleTypes, a.trim())) {
+      callRoles.add(a.trim());
+    }
+  }
+  const allowedInCall = (name: string): boolean =>
+    [...callRoles].every((r) => skillAllowedForRole(catalog.get(name), r, _config));
+
   // Phase 1: score all tasks synchronously
   interface ScoredTask {
     index: number;
@@ -1277,7 +1369,7 @@ async function routeSubagentSkills(
         languages = detectLanguages(taskText, repoRoot, subagentRouteIndex);
       }
 
-      const hits = scorePrompt(taskText, catalogNames, catalogNameSet, catalog);
+      const hits = dropDisallowedHits(scorePrompt(taskText, catalogNames, catalogNameSet, catalog), catalog, callRoles, _config);
 
       // Non-coding tasks with no hits can be skipped entirely
       if (!coding && hits.size === 0) continue;
@@ -1321,11 +1413,11 @@ async function routeSubagentSkills(
       // Coding tasks: language skills + software-design first (skip Kev), then Kev/rules picks
       const langSkills: Array<{ name: string; score: number }> = [];
       for (const lang of s.languages) {
-        if (!s.alreadyPresent.has(lang)) {
+        if (!s.alreadyPresent.has(lang) && allowedInCall(lang)) {
           langSkills.push({ name: lang, score: 2.0 }); // high score to sort first
         }
       }
-      if (catalogNameSet.has("software-design") && !s.alreadyPresent.has("software-design")) {
+      if (catalogNameSet.has("software-design") && !s.alreadyPresent.has("software-design") && allowedInCall("software-design")) {
         langSkills.push({ name: "software-design", score: 1.99 });
       }
 
@@ -1364,7 +1456,7 @@ async function routeSubagentSkills(
 
     // Inject mode: merge skill names into the top-level `skill` field
     if (toInject.length === 0) continue;
-    const names = toInject.map((sk) => sk.name).filter((n) => catalogNameSet.has(n));
+    const names = toInject.map((sk) => sk.name).filter((n) => catalogNameSet.has(n) && allowedInCall(n));
     if (names.length === 0) continue;
     for (const n of names) if (!existing.includes(n)) existing.push(n);
     input.skill = [...existing];
@@ -1427,6 +1519,11 @@ export default function (pi: ExtensionAPI) {
       // Check for explicit turn — skip routing
       const explicit = isExplicitTurn(truncated, allNameSet);
 
+      // Child role (workflow agent() and pi-subagents children); undefined in the main session
+      let sessionName: string | undefined;
+      try { sessionName = pi.getSessionName?.(); } catch { /* */ }
+      const role = resolveChildRole(text, sessionName, _config);
+
       let hits: Map<string, number>;
       let toInject: Array<{ name: string; score: number }> = [];
       let kevStatus: "ok" | "failed" | "skipped" = "skipped";
@@ -1436,6 +1533,7 @@ export default function (pi: ExtensionAPI) {
         hits = new Map();
       } else {
         hits = scorePrompt(text, catalogNames, catalogNameSet, catalog);
+        if (role) dropDisallowedHits(hits, catalog, [role], _config);
 
         // Kev filter: only when rules produced hits
         if (hits.size > 0) {
@@ -1459,6 +1557,7 @@ export default function (pi: ExtensionAPI) {
             hits: Object.fromEntries(hits),
             inContext: [...inContext],
             explicit,
+            ...(role ? { role } : {}),
           };
           pi.appendEntry(DECISION_ENTRY, decision);
         } catch { /* never fail the turn for logging */ }
@@ -1475,6 +1574,7 @@ export default function (pi: ExtensionAPI) {
           inContext: [...inContext],
           injected: toInject.map((s) => s.name),
           explicit,
+          ...(role ? { role } : {}),
         };
         pi.appendEntry(DECISION_ENTRY, decision);
       } catch { /* never fail the turn for logging */ }
@@ -1634,6 +1734,9 @@ export {
   getContextEntries,
   loadCatalog,
   loadConfig,
+  skillAllowedForRole,
+  resolveChildRole,
+  SKILL_TYPES,
   expandTilde,
   queryKev,
   queryKevWithState,

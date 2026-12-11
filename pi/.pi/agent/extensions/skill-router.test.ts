@@ -49,6 +49,7 @@ import skillRouter, {
   getContextEntries,
   loadCatalog,
   loadConfig,
+  resolveChildRole,
   expandTilde,
   queryKev,
   queryKevWithState,
@@ -170,7 +171,7 @@ function makeCompaction(firstKeptEntryId: string, parentId?: string): any {
 
 // ── Synthetic catalogs ──────────────────────────────────────────────
 
-interface SynthSkill { description?: string; routePrompt?: string; routePaths?: string; routeCommands?: string; manual?: boolean }
+interface SynthSkill { description?: string; routePrompt?: string; routePaths?: string; routeCommands?: string; manual?: boolean; type?: string }
 
 function makeTmpCatalog(skills: Record<string, SynthSkill>): string {
   const dir = mkdtempSync(join(tmpdir(), "skill-router-cat-"));
@@ -178,6 +179,7 @@ function makeTmpCatalog(skills: Record<string, SynthSkill>): string {
     mkdirSync(join(dir, name));
     const lines = ["---", `name: "${name}"`, `description: "${sk.description ?? `Synthetic ${name} skill`}"`];
     if (sk.manual) lines.push("disable-model-invocation: true");
+    if (sk.type) lines.push(`type: "${sk.type}"`);
     const meta: string[] = [];
     if (sk.routePrompt !== undefined) meta.push(`  route-prompt: "${sk.routePrompt}"`);
     if (sk.routePaths !== undefined) meta.push(`  route-paths: "${sk.routePaths}"`);
@@ -2977,5 +2979,152 @@ describe("edit/command gate: bash writes", () => {
       entries = [{ type: "message", message: { role: "toolResult", isError: true, content: [{ type: "text", text: r.reason }] } }];
       assert.equal(await handlers.tool_call({ toolName: "bash", input: { command } }, ctx), undefined);
     } finally { _setConfig(prev); }
+  });
+});
+
+// ── Role table: allowed skill types per child role ──────────────────
+
+describe("role table", () => {
+  const ROLE_TYPES = {
+    "failure-path-reviewer": ["design", "reference", "technique"],
+    "correctness-reviewer": ["design", "reference", "technique"],
+  };
+  const roleSkills: Record<string, SynthSkill> = {
+    "git-commit": { type: "process", routePrompt: "commit" },
+    "software-design": { type: "design", routePrompt: "commit" },
+    "plain-skill": { routePrompt: "commit" },
+  };
+  const registry = fakeRegistry(() => 0.9);
+
+  /** Run one before_agent_start; returns the skill names the router injected. */
+  async function inject(prompt: string, opts: { roleTypes?: Record<string, string[]>; sessionName?: string } = {}): Promise<string[]> {
+    const saved = _getConfig();
+    const dir = makeTmpCatalog(roleSkills);
+    const cfg = { ...saved, catalog: dir, mode: "inject" as const, roleTypes: opts.roleTypes ?? ROLE_TYPES, maxSkillsPerTurn: 5 };
+    _setConfig(cfg);
+    const handlers: Record<string, Function> = {};
+    const appended: any[] = [];
+    skillRouter({
+      on(e: string, h: Function) { handlers[e] = h; },
+      appendEntry(type: string, data: any) { appended.push({ type, data }); },
+      getSessionName: () => opts.sessionName,
+    } as any);
+    _setConfig(cfg);
+    try {
+      await handlers["before_agent_start"](
+        { prompt, systemPrompt: "Base" },
+        { sessionManager: { buildContextEntries: () => [] }, modelRegistry: registry },
+      );
+      return appended.find((e) => e.type === DECISION_ENTRY).data.injected.slice().sort();
+    } finally {
+      _setConfig(saved);
+    }
+  }
+
+  it("loadCatalog reads the top-level type", () => {
+    const catalog = loadCatalog(makeTmpCatalog(roleSkills));
+    assert.equal(catalog.get("git-commit")!.type, "process");
+    assert.equal(catalog.get("software-design")!.type, "design");
+    assert.equal(catalog.get("plain-skill")!.type, undefined);
+  });
+
+  it("workflow failure-path-reviewer child gets no process skill", async () => {
+    const prompt = "# Failure Path Reviewer\n\nWorkflow phase: Review\nTask label: failure-path-reviewer:t1:p1\nReview the commit";
+    assert.deepEqual(await inject(prompt), ["plain-skill", "software-design"]);
+  });
+
+  it("workflow child with an agentType without a profile is restricted too", async () => {
+    const prompt = "Act as workflow subagent type: correctness-reviewer\nTask label: pass 1\nReview the commit";
+    assert.deepEqual(await inject(prompt), ["plain-skill", "software-design"]);
+  });
+
+  it("subagent child is identified by its session name", async () => {
+    assert.deepEqual(
+      await inject("Review the commit", { sessionName: "failure-path-reviewer: Review the commit" }),
+      ["plain-skill", "software-design"],
+    );
+  });
+
+  it("coder child receives the same skills as without a table", async () => {
+    const prompt = "Workflow phase: Code\nTask label: coder:t1\nImplement the commit";
+    const withTable = await inject(prompt);
+    assert.deepEqual(withTable, await inject(prompt, { roleTypes: {} }));
+    assert.deepEqual(withTable, ["git-commit", "plain-skill", "software-design"]);
+    assert.deepEqual(await inject("Implement the commit", { sessionName: "coder: Implement the commit" }), withTable);
+  });
+
+  it("main session routing is unchanged", async () => {
+    const withTable = await inject("please commit this");
+    assert.deepEqual(withTable, await inject("please commit this", { roleTypes: {} }));
+    assert.deepEqual(withTable, ["git-commit", "plain-skill", "software-design"]);
+  });
+
+  it("resolveChildRole only returns table roles", () => {
+    const cfg = { ..._getConfig(), roleTypes: ROLE_TYPES } as RouterConfig;
+    assert.equal(resolveChildRole("Task label: failure-path-reviewer:x:p2\nbody", undefined, cfg), "failure-path-reviewer");
+    assert.equal(resolveChildRole("body", "workflow:abc123 correctness-reviewer:t:p1", cfg), "correctness-reviewer");
+    assert.equal(resolveChildRole("Task label: coder:x", undefined, cfg), undefined);
+    assert.equal(resolveChildRole("Task label: constructor:x", "constructor", cfg), undefined);
+    assert.equal(resolveChildRole("plain prompt", undefined, cfg), undefined);
+  });
+
+  it("subagent tool call: a failure-path-reviewer task gets no process skill; a coder task is unchanged", async () => {
+    const saved = _getConfig();
+    const catalog = loadCatalog(makeTmpCatalog(roleSkills));
+    const names = [...catalog.keys()];
+    _setConfig({ ...saved, mode: "inject", roleTypes: ROLE_TYPES, maxSkillsPerTurn: 5 });
+    const run = async (input: any) => {
+      await routeSubagentSkills(input, catalog, names, new Set(names), { on() {}, appendEntry() {} } as any, { modelRegistry: registry });
+      return (input.skill ?? []).slice().sort();
+    };
+    try {
+      assert.deepEqual(await run({ agent: "failure-path-reviewer", task: "Review the commit" }), ["plain-skill", "software-design"]);
+      assert.deepEqual(await run({ agent: "coder", task: "Implement the commit" }), ["git-commit", "plain-skill", "software-design"]);
+      assert.deepEqual(await run({ task: "Implement the commit" }), ["git-commit", "plain-skill", "software-design"]);
+      // call-wide field: a restricted task in the call restricts the whole call
+      assert.deepEqual(
+        await run({ tasks: [{ agent: "coder", task: "Implement the commit" }, { agent: "correctness-reviewer", task: "Review the commit" }] }),
+        ["plain-skill", "software-design"],
+      );
+    } finally {
+      _setConfig(saved);
+    }
+  });
+
+  describe("config validator", () => {
+    const load = (raw: any): { cfg: RouterConfig; warning: string } => {
+      const savedHome = process.env.HOME;
+      const home = mkdtempSync(join(tmpdir(), "sr-home-"));
+      mkdirSync(join(home, ".pi/agent"), { recursive: true });
+      writeFileSync(join(home, ".pi/agent/skill-router.json"), JSON.stringify(raw));
+      const origWarn = console.warn;
+      let warning = "";
+      console.warn = (m: string) => { warning += m; };
+      process.env.HOME = home;
+      try {
+        return { cfg: loadConfig(), warning };
+      } finally {
+        console.warn = origWarn;
+        process.env.HOME = savedHome;
+      }
+    };
+
+    it("accepts a valid table", () => {
+      assert.deepEqual(load({ roleTypes: ROLE_TYPES }).cfg.roleTypes, ROLE_TYPES);
+    });
+
+    it("defaults to an empty table", () => {
+      assert.deepEqual(load({}).cfg.roleTypes, {});
+    });
+
+    it("rejects an entry with an unknown type and keeps the valid ones", () => {
+      const { cfg } = load({ roleTypes: { "failure-path-reviewer": ["design", "bogus"], "correctness-reviewer": ["design"] } });
+      assert.deepEqual(cfg.roleTypes, { "correctness-reviewer": ["design"] });
+    });
+
+    it("rejects a table that is not an object and an entry that is not an array", () => {
+      assert.deepEqual(load({ roleTypes: ["design"] }).cfg.roleTypes, {});
+      assert.deepEqual(load({ roleTypes: { coder: "design" } }).cfg.roleTypes, {});
+    });
   });
 });

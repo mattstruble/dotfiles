@@ -197,7 +197,29 @@
           '';
         };
         decider.settings = jsonSettings ../../pi/.pi/agent/decider.json "Contents of ~/.pi/agent/decider.json (registers decider/default); the default is pi/.pi/agent/decider.json.";
-        skill-router.settings = jsonSettings ../../pi/.pi/agent/skill-router.json "Contents of ~/.pi/agent/skill-router.json; the default is pi/.pi/agent/skill-router.json. Set mode to \"off\" to disable the router.";
+        skill-router.settings =
+          let
+            base = jsonSettings ../../pi/.pi/agent/skill-router.json "Contents of ~/.pi/agent/skill-router.json; the default is pi/.pi/agent/skill-router.json plus the roleTypes table below. Set mode to \"off\" to disable the router. roleTypes maps a child role to the skill types the router may inject into it (skills with no type always pass); roles absent from the table and the main session are unrestricted.";
+            # The read-only reviewers and auditors get no `process` skills.
+            noProcess = [
+              "design"
+              "reference"
+              "technique"
+            ];
+          in
+          base
+          // {
+            default = base.default // {
+              roleTypes = lib.genAttrs [
+                "correctness-reviewer"
+                "failure-path-reviewer"
+                "readability-reviewer"
+                "security-reviewer"
+                "ticket-auditor"
+                "epic-auditor"
+              ] (_: noProcess);
+            };
+          };
         session-name.settings = jsonSettings ../../pi/.pi/agent/session-name.json "Contents of ~/.pi/agent/configs/session-name.json (@nicknisi/pi-session-name); the default is pi/.pi/agent/session-name.json.";
         web-search.settings = jsonSettings ../../pi/.pi/agent/web-search.json "Contents of ~/.pi/agent/web-search.json (pi-web-access); the default is pi/.pi/agent/web-search.json. The searxngBaseUrl, extractorBaseUrl and allowHttpBaseUrls options below are added to it when set.";
 

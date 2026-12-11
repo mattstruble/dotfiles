@@ -66,6 +66,22 @@ gets a short `... delivered in a sibling call this turn; read it there, then ret
 fails open: any error allows the call. It runs only in `inject` mode (`shadow` and `off` skip it), ignores manual
 skills, and applies in subagent and workflow children because they load this extension too.
 
+## Child roles and skill types
+
+Skills reach children through two hooks, and each learns the child's role differently:
+
+| Child | Hook | Role source |
+|-------|------|-------------|
+| Workflow `agent()` child (in-process session; loads this extension through `childExtensions`) | `before_agent_start` in the child, on the prompt the workflow runtime built | The `Task label: <label>` line of the prompt (the orchestrator scripts label agents `<agentType>:<id>:p<n>`, so the text before the first `:` is the `agentType`); else `Act as workflow subagent type: <agentType>` (an `agentType` with no profile); else the persisted session name `workflow:<runId> <label>`. |
+| `subagent` tool child (pi-subagents) | `tool_call` on the parent's `subagent` call (`routeSubagentSkills`), which names skills in the call's `skill` field; the child's own `before_agent_start` also runs | The `agent` field of each task (`agent` of the call, `tasks[]` item or `chain` step). In the child's `before_agent_start`: the session name pi-subagents sets, `<agent>` or `<agent>: <excerpt>`. |
+
+Only names in the role table count as a role; anything else, and the main session, has no role. The `skill` field of a
+`subagent` call is call-wide, so one restricted role in the call restricts the router's picks for the whole call.
+The commit gate and the edit/command gate do not filter by role.
+
+The catalog reads each skill's top-level `type` (`design`, `process`, `reference`, `technique`); a skill with no `type` is
+never filtered.
+
 ## Configuration
 
 `~/.pi/agent/skill-router.json` is generated: Home Manager renders it into the Nix store from the
@@ -87,6 +103,13 @@ path, model name and authentication now live in `~/.pi/agent/decider.json` (see
 | `catalog` | string | `"~/.pi/agent/skill-profiles/all"` | Directory of `<name>/SKILL.md` skills to route over, independent of the per-directory skill profiles. `~` is expanded. |
 | `maxSkillsPerTurn` | number > 0 | `2` | Most skills injected per user turn and per subagent task (non-coding). |
 | `maxSkillsPerTask` | number > 0 | `3` | Most skills named per subagent coding task (language + software-design + Kev picks). |
+| `roleTypes` | object: role to array of `design`, `process`, `reference`, `technique` | `{}` (the Nix module sets the table below) | Skill types the router may inject into a child role. A skill with no `type` always passes. Roles absent from the table and the main session keep unrestricted routing. An entry with a non-array value or an unknown type is dropped (that role stays unrestricted) and named in the invalid-fields warning. |
+
+**Role table.** The Nix module's default for `programs.pi-extensions.skill-router.settings` adds `roleTypes` to the checked-in
+file: `correctness-reviewer`, `failure-path-reviewer`, `readability-reviewer`, `security-reviewer`, `ticket-auditor` and
+`epic-auditor` each allow `["design", "reference", "technique"]`, which denies `process` skills. Every other role
+(`coder`, `plan-critic`, ...) and the main session keep today's routing. A host that sets the option replaces the whole
+value, so it repeats `roleTypes` to keep the table.
 
 What leaves the Pi process: the working directory and the first 2,000 characters of each prompt and subagent task,
 sent only to the decider that `decider.json` points at.
