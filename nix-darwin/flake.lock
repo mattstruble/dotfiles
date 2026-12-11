@@ -591,11 +591,11 @@
     "skills-mattstruble": {
       "flake": false,
       "locked": {
-        "lastModified": 1796934498,
-        "narHash": "sha256-an0xZd8p/KzJTID3/QBIjQRbO2mPWsx4/Xd2/1UsmXQ=",
+        "lastModified": 1796953670,
+        "narHash": "sha256-PlKbSd7KEwnh0W7KOwCfeROPseP3uNnR1t+fem0n+tk=",
         "owner": "mattstruble",
         "repo": "skills",
-        "rev": "4cb9d2fb6fc914481e1af14128a7479ae65fa565",
+        "rev": "1458df4b34331a957c3be9e0e9b8c61b4240b5e3",
         "type": "github"
       },
       "original": {
