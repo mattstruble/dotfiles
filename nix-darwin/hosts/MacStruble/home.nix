@@ -188,6 +188,9 @@ in
                 "mjolnir/swift-qwen3.8-27b"
                 "mjolnir/qwen3.8-flash-next"
                 "mjolnir/Qwen3.6-35B-A3B"
+                "mjolnir/qwen4-35b"
+                "mjolnir/qwen4-35b-512k"
+                "mjolnir/qwen4-35b-1m"
                 "mjolnir/gemma-4-26b-a4b"
                 "mjolnir/gemma-4-26b-a4b-think"
               ];
@@ -195,23 +198,21 @@ in
             modelMap = {
               default = "mjolnir/swift-qwen3.8-27b";
               small_model = "mjolnir/qwen3.8-flash-next";
-              # Tiered review loop (wiki: decisions/2026-11-13-tiered-review-loop):
-              # flash-next is the coder/deep tier (44 tok/s solo, 262k ctx,
-              # --batch 2 for concurrent coders — measured faster than sequential
-              # because tool I/O overlaps with GPU decode). Fast reviewers run on
-              # 35B-A3B (-np 2 slots, 70-98 tok/s per stream). The named reviewer
-              # entries below are the deep mapping for manual/PR review via the
-              # code-reviewer skill; the orchestrator's wave.js routes in-loop
-              # reviewers to the fast-reviewer tier instead.
-              coder = "mjolnir/qwen3.8-flash-next";
-              fast-reviewer = "mjolnir/Qwen3.6-35B-A3B";
-              deep-reviewer = "mjolnir/qwen3.8-flash-next";
+              # Tiered review loop (wiki: decisions/2026-11-13-tiered-review-loop),
+              # re-tiered 2026-12-12 onto the qwen4 fleet (the qwen4-fleet-deployment
+              # plan): the fast tier runs on qwen4-35b (IQ3_S, 149 t/s shallow —
+              # 1.5x the old 35B), and the coder/deep tiers run on qwen4-35b-512k
+              # (Q4_K_XL, 512k ctx — the contender that beat flash-next on every
+              # gate). The old 35B and flash-next stay enabled as fallbacks.
+              coder = "mjolnir/qwen4-35b-512k";
+              fast-reviewer = "mjolnir/qwen4-35b";
+              deep-reviewer = "mjolnir/qwen4-35b-512k";
               fetcher = "mjolnir/qwen3.8-flash-next";
               plan-critic = "mjolnir/swift-qwen3.8-27b";
-              correctness-reviewer = "mjolnir/qwen3.8-flash-next";
-              failure-path-reviewer = "mjolnir/qwen3.8-flash-next";
-              readability-reviewer = "mjolnir/qwen3.8-flash-next";
-              security-reviewer = "mjolnir/qwen3.8-flash-next";
+              correctness-reviewer = "mjolnir/qwen4-35b-512k";
+              failure-path-reviewer = "mjolnir/qwen4-35b-512k";
+              readability-reviewer = "mjolnir/qwen4-35b-512k";
+              security-reviewer = "mjolnir/qwen4-35b-512k";
               probe = "mjolnir/qwen3.8-flash-next";
               constraint-extractor = "mjolnir/qwen3.8-flash-next";
               ticket-auditor = "mjolnir/qwen3.8-flash-next";
