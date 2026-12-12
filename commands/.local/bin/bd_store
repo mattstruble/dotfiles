@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Resolve (and create on demand) the out-of-tree beads store for a repository,
 # or migrate a repo's legacy in-tree store into that layout.
 #
