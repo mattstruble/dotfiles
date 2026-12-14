@@ -101,9 +101,9 @@ in
             # Qwen4-35B-A3B served by strata-q4lite as three endpoints that differ
             # only in --max-context (and each endpoint's wake/TTL budget). All three
             # mount the CPU-resident strata-vision reader, so every entry takes
-            # image input. Reasoning effort stays off per request (provider
-            # default) — unlike the old flash-next strata build, honoring
-            # reasoning_effort per request is unverified on the q4lite serve stack.
+            # image input, and the Strata serve stack honors reasoning_effort per
+            # request (the per-model supportsReasoningEffort override below — same
+            # as flash-next's entry).
             #
             # qwen3.8-flash-next-max (the 2-GPU spanning variant) is deliberately
             # absent: the route exists but the variant is gated off on this host's
@@ -152,6 +152,9 @@ in
                     "text"
                     "image"
                   ];
+                  compat = {
+                    supportsReasoningEffort = true;
+                  };
                 }
                 # Planner/coder slot (Q4_K_XL @512k): decode 2.1x flash-next,
                 # prefill 1.6x, needle 6/6 @262k. One-card ceiling measured to the
@@ -164,6 +167,9 @@ in
                     "text"
                     "image"
                   ];
+                  compat = {
+                    supportsReasoningEffort = true;
+                  };
                 }
                 # Deep-context slot: same weights/engine as 512k, only
                 # --max-context differs (1048576). Distinct endpoint so the deep
@@ -177,6 +183,9 @@ in
                     "text"
                     "image"
                   ];
+                  compat = {
+                    supportsReasoningEffort = true;
+                  };
                 }
                 {
                   id = "gemma-4-26b-a4b";
