@@ -97,6 +97,14 @@ in
             # below; mergeCompat = {...provider, ...model}, so the llama.cpp models
             # inherit supportsDeveloperRole + sendSessionAffinityHeaders from here.
             #
+            # The qwen4 fleet (2026-12-12, nix-config values/qwen4-35b*.yaml): one
+            # Qwen4-35B-A3B served by strata-q4lite as three endpoints that differ
+            # only in --max-context (and each endpoint's wake/TTL budget). All three
+            # mount the CPU-resident strata-vision reader, so every entry takes
+            # image input. Reasoning effort stays off per request (provider
+            # default) — unlike the old flash-next strata build, honoring
+            # reasoning_effort per request is unverified on the q4lite serve stack.
+            #
             # qwen3.8-flash-next-max (the 2-GPU spanning variant) is deliberately
             # absent: the route exists but the variant is gated off on this host's
             # 94 GiB of RAM.
@@ -133,6 +141,43 @@ in
                   reasoning = true;
                   contextWindow = 262144;
                 }
+                # Reviewer/dispatch slot (IQ3_S): cheapest wake, 149 t/s shallow,
+                # 121 t/s at 262k depth. Benchmark 2026-12-11: needle 6/6, coding
+                # probe 15/15, 401-request stability pass.
+                {
+                  id = "qwen4-35b";
+                  reasoning = true;
+                  contextWindow = 262144;
+                  input = [
+                    "text"
+                    "image"
+                  ];
+                }
+                # Planner/coder slot (Q4_K_XL @512k): decode 2.1x flash-next,
+                # prefill 1.6x, needle 6/6 @262k. One-card ceiling measured to the
+                # full native 1M window, so there is no 2-GPU variant.
+                {
+                  id = "qwen4-35b-512k";
+                  reasoning = true;
+                  contextWindow = 524288;
+                  input = [
+                    "text"
+                    "image"
+                  ];
+                }
+                # Deep-context slot: same weights/engine as 512k, only
+                # --max-context differs (1048576). Distinct endpoint so the deep
+                # session's checkpoint parking never shares a conversation cache
+                # with the planner's.
+                {
+                  id = "qwen4-35b-1m";
+                  reasoning = true;
+                  contextWindow = 1048576;
+                  input = [
+                    "text"
+                    "image"
+                  ];
+                }
                 {
                   id = "gemma-4-26b-a4b";
                   reasoning = false;
@@ -151,7 +196,7 @@ in
 
       programs.pi-extensions.web-search.settings = {
         provider = "mjolnir";
-        model = "qwen3.8-flash-next";
+        model = "qwen4-35b";
         curator = "none";
       };
 
@@ -167,14 +212,13 @@ in
           pi = {
             config = {
               defaultProvider = "mjolnir";
-              # Flash-next as the interactive default (owner call 2026-11-13):
-              # 44 tok/s solo, 262k ctx, per-request reasoning effort. The
-              # timeout failures were not the model's fault — session timestamps
-              # show agents killed mid-progress at exactly 30m. Root causes:
-              # turn 1 eats 82s on model wake (on-demand), and contexts with
-              # cacheRead=0 grow each turn (199k by turn 10). 60m timeout + 1
-              # retry (warm model + warm cache on second attempt) fixes it.
-              defaultModel = "mjolnir/qwen3.8-flash-next";
+              # qwen4-35b-512k as the interactive default and first-launch model
+              # (owner call 2026-12-12): decode 2.1x flash-next, prefill 1.6x,
+              # needle 6/6 @262k, coding probe 15/15. The wake-on-first-request
+              # behavior is unchanged (reclaimCostSeconds 43s warm through the
+              # gateway); the 60m subagent timeout + httpIdleTimeoutMs="disabled"
+              # combination that fixed the 30m kills carries over unchanged.
+              defaultModel = "mjolnir/qwen4-35b-512k";
               # Disabled: undici's bodyTimeout fires during prefill when no SSE
               # events arrive for >300s (default) or >600s. With --batch 2
               # concurrent slots, a 200k prefill takes ~388s per stream; with
@@ -197,25 +241,28 @@ in
             };
             modelMap = {
               default = "mjolnir/swift-qwen3.8-27b";
-              small_model = "mjolnir/qwen3.8-flash-next";
+              small_model = "mjolnir/qwen4-35b";
               # Tiered review loop (wiki: decisions/2026-11-13-tiered-review-loop),
               # re-tiered 2026-12-12 onto the qwen4 fleet (the qwen4-fleet-deployment
-              # plan): the fast tier runs on qwen4-35b (IQ3_S, 149 t/s shallow —
-              # 1.5x the old 35B), and the coder/deep tiers run on qwen4-35b-512k
-              # (Q4_K_XL, 512k ctx — the contender that beat flash-next on every
-              # gate). The old 35B and flash-next stay enabled as fallbacks.
+              # plan): the fast tier (small_model, fetcher, fast-reviewer, probe,
+              # constraint-extractor, ticket-auditor, web-search) runs on qwen4-35b
+              # (IQ3_S, 149 t/s shallow — 1.5x the old 35B), and the coder/deep
+              # tiers (coder, deep-reviewer, named reviewers) run on
+              # qwen4-35b-512k (Q4_K_XL, 512k ctx — beat flash-next on every gate).
+              # The old 35B and flash-next stay registered as fallbacks until the
+              # server flips their entries to enable: false.
               coder = "mjolnir/qwen4-35b-512k";
               fast-reviewer = "mjolnir/qwen4-35b";
               deep-reviewer = "mjolnir/qwen4-35b-512k";
-              fetcher = "mjolnir/qwen3.8-flash-next";
+              fetcher = "mjolnir/qwen4-35b";
               plan-critic = "mjolnir/swift-qwen3.8-27b";
               correctness-reviewer = "mjolnir/qwen4-35b-512k";
               failure-path-reviewer = "mjolnir/qwen4-35b-512k";
               readability-reviewer = "mjolnir/qwen4-35b-512k";
               security-reviewer = "mjolnir/qwen4-35b-512k";
-              probe = "mjolnir/qwen3.8-flash-next";
-              constraint-extractor = "mjolnir/qwen3.8-flash-next";
-              ticket-auditor = "mjolnir/qwen3.8-flash-next";
+              probe = "mjolnir/qwen4-35b";
+              constraint-extractor = "mjolnir/qwen4-35b";
+              ticket-auditor = "mjolnir/qwen4-35b";
               epic-auditor = "mjolnir/swift-qwen3.8-27b";
             };
           };
