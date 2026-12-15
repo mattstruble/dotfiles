@@ -21,7 +21,10 @@ these store paths.
 - Install scripts: only `pi-rtk-optimizer` (a postinstall that acts only inside
   `~/.pi/agent/extensions`) and `tree-sitter-bash` (`node-gyp-build`, which uses
   the prebuilt binary for the platform) have one; both are in `allowScripts`.
-  `esbuild`, `protobufjs` and `@google/genai`, which the activation step
+  `@ast-grep/lang-bash` (from `@xynogen/pix-optimizer`) has a postinstall too,
+  but it builds a parser only when no prebuild exists; the package ships one for
+  macOS and Linux on arm64, so it is not in `allowScripts`. `esbuild`,
+  `protobufjs` and `@google/genai`, which the activation step
   `piExtensions` also allows, are not in this tree; they belong to pi's own
   package.
 

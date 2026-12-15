@@ -42,13 +42,15 @@ importNpmLock.buildNodeModules {
     pname = "pi-npm-packages";
     version = "1";
 
-    # The packages declare conflicting ranges of the pi SDK as peers (pi-effort
-    # wants < 1.0, the others >= 1.0); pi provides the SDK, npm must not.
+    # The packages declare conflicting ranges of the pi SDK as peers; pi provides
+    # the SDK, npm must not.
     npmFlags = [ "--legacy-peer-deps" ];
 
     # Install scripts run in npm rebuild: tree-sitter-bash's node-gyp-build picks
     # its prebuilt binary for the platform; pi-rtk-optimizer's postinstall acts
-    # only inside ~/.pi/agent/extensions and does nothing here.
+    # only inside ~/.pi/agent/extensions and does nothing here. @ast-grep/lang-bash
+    # (from pix-optimizer) has a postinstall too, but it only builds a parser when
+    # no prebuild exists; macOS and Linux arm64 ship one, so it stays out of allowScripts.
     preInstall = lib.optionalString (!withCaffeinate) ''
       # Drop pi-caffeinate and the dependencies only it needs.
       npm pkg delete 'dependencies.${caffeinate}'

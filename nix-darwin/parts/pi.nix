@@ -83,13 +83,16 @@
         "npm:@dreki-gg/pi-lsp"
         "npm:@quintinshaw/pi-dynamic-workflows"
         "npm:pi-cache-optimizer"
-        "npm:pi-effort"
         "npm:pi-rtk-optimizer"
         "npm:pi-subagents"
         "npm:@sting8k/pi-vcc"
         "npm:pi-vim"
         "npm:pi-web-access"
+        "npm:@xynogen/pix-optimizer"
       ];
+      # Packages dropped from npmSpecs. piInstallPackages only adds, so a switch removes these
+      # from settings.json itself (home.activation.piRetiredPackages).
+      retiredSpecs = [ "npm:pi-effort" ];
       specName = spec: builtins.head (builtins.match "npm:(@?[^@]+)(@.*)?" spec);
 
       # The packages as one derivation from a lockfile (packages/pi-npm).
@@ -731,9 +734,8 @@
 
           pi = {
             config = {
-              # High by default: the mjolnir fleet models all take reasoning effort
-              # (pi-effort pins them to high anyway), and the orchestrator sessions
-              # run high; medium wasted a model_change on every session start.
+              # High by default: the mjolnir fleet models all take reasoning effort,
+              # and the orchestrator sessions run high; medium wasted a model_change on every session start.
               defaultThinkingLevel = "high";
               theme = "bamboo";
               enableSkillCommands = true;
@@ -970,7 +972,7 @@
         # starts, so no extension (pi-subagents' worktree reaper included) loads. allowScripts is
         # name-only so updates stay trusted; npm ignores an .npmrc policy once package.json has one.
         home.activation.piExtensions = lib.mkIf (!fromNix) (
-          lib.hm.dag.entryAfter [ "writeBoundary" "piInstallPackages" ] ''
+          lib.hm.dag.entryAfter [ "writeBoundary" "piInstallPackages" "piRetiredPackages" ] ''
             piNpm="$HOME/.pi/agent/npm/package.json"
             if [ -f "$piNpm" ]; then
               ${pkgs.jq}/bin/jq --argjson allow '${
@@ -993,8 +995,8 @@
           ''
         );
 
-        # Nix-managed keys win on every switch; keys written at runtime (e.g. pi-effort's
-        # per-model levels) survive. Runs before piInstallPackages, which also writes the file.
+        # Nix-managed keys win on every switch; keys written at runtime survive.
+        # Runs before piInstallPackages, which also writes the file.
         home.activation.piSettings = lib.hm.dag.entryBetween [ "piInstallPackages" ] [ "linkGeneration" ] ''
           settings="$HOME/.pi/agent/settings.json"
           if [ -z "''${DRY_RUN:-}" ]; then
@@ -1005,6 +1007,28 @@
             fi
             ${pkgs.jq}/bin/jq --slurpfile nix ${config.home.file.".pi/agent/settings.json".source} \
               '. * $nix[0]' "$settings" >"$settings.tmp" && mv "$settings.tmp" "$settings" || rm -f "$settings.tmp"
+          fi
+        '';
+
+        # Runs after piInstallPackages and before piExtensions so pi update never sees a retired package.
+        home.activation.piRetiredPackages = lib.mkIf (!fromNix) (
+          lib.hm.dag.entryAfter [ "writeBoundary" "piInstallPackages" ] ''
+            settings="$HOME/.pi/agent/settings.json"
+            if [ -z "''${DRY_RUN:-}" ] && [ -f "$settings" ] && [ ! -L "$settings" ]; then
+              ${pkgs.jq}/bin/jq --argjson retired ${lib.escapeShellArg (builtins.toJSON retiredSpecs)} \
+                -f ${./pi-retired.jq} "$settings" >"$settings.tmp" && mv "$settings.tmp" "$settings" || rm -f "$settings.tmp"
+            fi
+          ''
+        );
+
+        # Nix owns the pix-optimizer levels in pix.json; a /pix change lasts until the next switch.
+        # pix writes the file at run time, so it stays a regular file and other keys survive.
+        home.activation.piPixOptimizer = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+          pix="$HOME/.pi/agent/pix.json"
+          if [ -z "''${DRY_RUN:-}" ]; then
+            mkdir -p "$(dirname "$pix")"
+            . ${./pix-apply.sh}
+            pix_apply ${pkgs.jq}/bin/jq ${./pix-merge.jq} "$pix"
           fi
         '';
 
