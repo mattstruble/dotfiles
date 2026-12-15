@@ -20,6 +20,35 @@
         node check-imports.mjs ${pi-npm-packages}/node_modules | tee $out
       '';
 
+      # The patched @dreki-gg/pi-lsp client against ty: hover answers within 10 s.
+      # Without the workspace/configuration patch ty waits out the 30 s request timeout.
+      checks.pi-lsp-ty = pkgs.runCommand "pi-lsp-ty" { nativeBuildInputs = [ pkgs.nodejs pkgs.ty ]; } ''
+        export HOME=$TMPDIR TMPDIR=$TMPDIR XDG_CACHE_HOME=$TMPDIR/cache
+        node ${../packages/pi-npm/check-lsp-ty.mjs} ${pi-npm-packages}/node_modules | tee $out
+      '';
+
+      # The patched @dreki-gg/pi-lsp client against a fake server: ContentModified and
+      # ServerCancelled answers are retried, other errors are not.
+      checks.pi-lsp-retry = pkgs.runCommand "pi-lsp-retry" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
+        export HOME=$TMPDIR TMPDIR=$TMPDIR
+        node ${../packages/pi-npm/check-lsp-retry.mjs} ${pi-npm-packages}/node_modules | tee $out
+      '';
+
+      # The patched @dreki-gg/pi-lsp config loader ignores a project .pi/lsp.json and
+      # checks commands without a shell or npx; without the patch it runs both.
+      checks.pi-lsp-no-shell = pkgs.runCommand "pi-lsp-no-shell" { nativeBuildInputs = [ pkgs.nodejs pkgs.ty pkgs.which ]; } ''
+        export HOME=$TMPDIR TMPDIR=$TMPDIR
+        node ${../packages/pi-npm/check-lsp-no-shell.mjs} ${pi-npm-packages}/node_modules | tee $out
+      '';
+
+      # The patched pi-dynamic-workflows child: an agent with a tools: allowlist gets exactly
+      # those tools plus the system tools (grep, find, ls created; unlisted core and extension
+      # tools hidden); an agent without one keeps the default set.
+      checks.pi-workflows-tools = pkgs.runCommand "pi-workflows-tools" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
+        export HOME=$TMPDIR TMPDIR=$TMPDIR
+        node ${../packages/pi-npm/check-workflows-tools.mjs} ${pi-npm-packages}/node_modules | tee $out
+      '';
+
       # The jq filter behind home.activation.piPixOptimizer, run on fixtures.
       checks.pi-pix-merge = pkgs.runCommand "pi-pix-merge" { nativeBuildInputs = [ pkgs.jq ]; } ''
         merge() { jq -f ${./pix-merge.jq} "$@"; }

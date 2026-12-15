@@ -1,0 +1,38 @@
+--- a/extensions/lsp/protocol.ts
++++ b/extensions/lsp/protocol.ts
+@@ -101,7 +101,25 @@
+ 
+   // ── Sending ───────────────────────────────────────────────────────────
+ 
+-  sendRequest(method: string, params: unknown, timeoutMs = 30_000): Promise<unknown> {
++  /**
++   * Send a request, retrying when the server answers ContentModified (-32801) or
++   * ServerCancelled (-32802): ty does so while it still loads the project. Waits 300 ms,
++   * then 1 s; any other error, or a third failure, is surfaced.
++   */
++  async sendRequest(method: string, params: unknown, timeoutMs = 30_000): Promise<unknown> {
++    for (const delayMs of [300, 1000]) {
++      try {
++        return await this.sendRequestOnce(method, params, timeoutMs);
++      } catch (err) {
++        const code = (err as { code?: number }).code;
++        if (code !== -32801 && code !== -32802) throw err;
++        await new Promise((resolve) => setTimeout(resolve, delayMs));
++      }
++    }
++    return this.sendRequestOnce(method, params, timeoutMs);
++  }
++
++  private sendRequestOnce(method: string, params: unknown, timeoutMs: number): Promise<unknown> {
+     if (!this.alive) return Promise.reject(new Error('Connection not alive'));
+ 
+     const id = this.nextId++;
+@@ -179,7 +197,7 @@
+ 
+         if (msg.error) {
+           const err = msg.error as { code: number; message: string };
+-          pending.reject(new Error(`LSP error ${err.code}: ${err.message}`));
++          pending.reject(Object.assign(new Error(`LSP error ${err.code}: ${err.message}`), { code: err.code }));
+         } else {
+           pending.resolve(msg.result);
+         }

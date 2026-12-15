@@ -187,8 +187,7 @@ let
   # With programs.pi-extensions.runtimeTools.enable on, home.packages holds a
   # package for each binary pi, its extensions and its packages run, and every
   # package is available on aarch64-linux. Nothing is built: the package's
-  # meta.mainProgram names its binary. basedpyright also ships
-  # basedpyright-langserver, the command lsp-config.json runs.
+  # meta.mainProgram names its binary.
   runtimeBinaries = [
     "pi"
     "dolt"
@@ -201,6 +200,7 @@ let
     "bash-language-server"
     "lua-language-server"
     "yaml-language-server"
+    "ty"
     "basedpyright"
     "ruff"
     "vtsls"

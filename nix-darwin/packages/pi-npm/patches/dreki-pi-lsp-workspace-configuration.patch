@@ -1,0 +1,20 @@
+--- a/extensions/lsp/client.ts
++++ b/extensions/lsp/client.ts
+@@ -180,7 +180,16 @@
+       }
+     });
+ 
+-    conn.setServerRequestHandler((id, _method, _params) => {
++    conn.setServerRequestHandler((id, method, params) => {
++      // One null per requested item; a bare null leaves ty waiting until the request timeout.
++      if (method === 'workspace/configuration') {
++        const items = (params as { items?: unknown[] } | undefined)?.items ?? [];
++        conn.sendResponse(
++          id,
++          items.map(() => null),
++        );
++        return;
++      }
+       conn.sendResponse(id, null);
+     });
+ 

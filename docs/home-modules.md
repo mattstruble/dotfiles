@@ -298,7 +298,7 @@ The Macs get the tools that pi, its extensions and its packages run from
 | pi (Node build), dolt (pinned 2.6) | pi module, from dotfiles' own inputs | consumer |
 | bd | the wrapper at `~/.local/bin/bd`, which execs the bd built from dotfiles' beads input | consumer |
 | nodejs, git, ripgrep, ast-grep, rtk | pi module, from the consumer's nixpkgs | consumer |
-| nixd, bash-language-server, lua-language-server, yaml-language-server, basedpyright, ruff, vtsls | pi module, from the consumer's nixpkgs | consumer |
+| nixd, bash-language-server, lua-language-server, yaml-language-server, ty, ruff, vtsls; basedpyright stays as a CLI tool, not an LSP server | pi module, from the consumer's nixpkgs | consumer |
 | coreutils, a shell, curl and other base tools | consumer | consumer |
 
 bd is not in `home.packages` with the option on: a raw bd in `~/.nix-profile/bin`

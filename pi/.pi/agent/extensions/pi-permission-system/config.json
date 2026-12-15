@@ -955,6 +955,7 @@
     "find": "allow",
     "grep": "allow",
     "ls": "allow",
+    "lsp": "allow",
     "path": {
       "*": "allow",
       "~/.aws": {

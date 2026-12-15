@@ -1,0 +1,300 @@
+--- a/extensions/lsp/formatting.ts
++++ b/extensions/lsp/formatting.ts
+@@ -2,6 +2,9 @@
+  * Format LSP responses into concise text for the LLM.
+  */
+ 
++import { readFileSync } from 'node:fs';
++import { resolve } from 'node:path';
++
+ import { uriToPath } from './client';
+ import type {
+   CallHierarchyIncomingCall,
+@@ -80,6 +83,33 @@
+   return p;
+ }
+ 
++// Local patch: location results carry the trimmed source line, read from disk.
++// The host registers a per-session check that says whether a read of a path is
++// allowed; without one, or when it says no, the file is not read and the
++// location stays bare.
++// shortcut: one sync read per distinct file per result, no size limit; an
++// unreadable file keeps the bare location.
++const MAX_SOURCE_LINE = 160;
++
++export type SourceReadCheck = (absolutePath: string) => boolean;
++
++function sourceReader(canRead?: SourceReadCheck): (uri: string, line0: number) => string {
++  const files = new Map<string, string[] | null>();
++  return (uri, line0) => {
++    const path = resolve(uriToPath(uri));
++    if (!files.has(path)) {
++      try {
++        files.set(path, canRead?.(path) === true ? readFileSync(path, 'utf8').split(/\r?\n/) : null);
++      } catch {
++        files.set(path, null);
++      }
++    }
++    const text = files.get(path)?.[line0]?.trim();
++    if (!text) return '';
++    return `  ${text.length > MAX_SOURCE_LINE ? `${text.slice(0, MAX_SOURCE_LINE)}…` : text}`;
++  };
++}
++
+ // ── Diagnostics ─────────────────────────────────────────────────────────────
+ 
+ interface DiagnosticGroup {
+@@ -161,14 +191,16 @@
+   line: number,
+   character: number,
+   rootPath: string,
++  canRead?: SourceReadCheck,
+ ): string {
+   const queryPos = `${filePath}:${line + 1}:${character + 1}`;
+ 
+   if (locations.length === 0) return `No ${kind} found for symbol at ${queryPos}`;
+ 
++  const source = sourceReader(canRead);
+   const formatted = locations.map((loc, i) => {
+     const p = relativePath(loc.uri, rootPath);
+-    return `${i + 1}. ${p}:${loc.range.start.line + 1}:${loc.range.start.character + 1}`;
++    return `${i + 1}. ${p}:${loc.range.start.line + 1}:${loc.range.start.character + 1}${source(loc.uri, loc.range.start.line)}`;
+   });
+ 
+   return `${kind} for symbol at ${queryPos} (${locations.length} result${locations.length !== 1 ? 's' : ''}):\n\n${formatted.join('\n')}`;
+@@ -227,16 +259,18 @@
+   symbols: SymbolInformation[],
+   query: string,
+   rootPath: string,
++  canRead?: SourceReadCheck,
+ ): string {
+   if (symbols.length === 0) return `No workspace symbols matching "${query}"`;
+ 
++  const source = sourceReader(canRead);
+   const formatted = symbols.slice(0, 50).map((sym, i) => {
+     const kind = symbolKindLabel(sym.kind);
+     const p = relativePath(sym.location.uri, rootPath);
+     const line = sym.location.range.start.line + 1;
+     const col = sym.location.range.start.character + 1;
+     const container = sym.containerName ? ` in ${sym.containerName}` : '';
+-    return `${i + 1}. ${sym.name} (${kind}) ${p}:${line}:${col}${container}`;
++    return `${i + 1}. ${sym.name} (${kind}) ${p}:${line}:${col}${container}${source(sym.location.uri, line - 1)}`;
+   });
+ 
+   const truncated = symbols.length > 50 ? `\n\n(showing 50 of ${symbols.length})` : '';
+@@ -245,12 +279,16 @@
+ 
+ // ── Call Hierarchy ──────────────────────────────────────────────────────────
+ 
+-function formatCallItem(item: CallHierarchyItem, rootPath: string): string {
++function formatCallItem(
++  item: CallHierarchyItem,
++  rootPath: string,
++  source: (uri: string, line0: number) => string,
++): string {
+   const kind = symbolKindLabel(item.kind);
+   const p = relativePath(item.uri, rootPath);
+   const line = item.selectionRange.start.line + 1;
+   const detail = item.detail ? ` — ${item.detail}` : '';
+-  return `${item.name} (${kind}) ${p}:${line}${detail}`;
++  return `${item.name} (${kind}) ${p}:${line}${detail}${source(item.uri, line - 1)}`;
+ }
+ 
+ export function formatCallHierarchy(
+@@ -259,12 +297,14 @@
+   line: number,
+   character: number,
+   rootPath: string,
++  canRead?: SourceReadCheck,
+ ): string {
+   const queryPos = `${filePath}:${line + 1}:${character + 1}`;
+ 
+   if (items.length === 0) return `No call hierarchy item at ${queryPos}`;
+ 
+-  const formatted = items.map((item, i) => `${i + 1}. ${formatCallItem(item, rootPath)}`);
++  const source = sourceReader(canRead);
++  const formatted = items.map((item, i) => `${i + 1}. ${formatCallItem(item, rootPath, source)}`);
+   return `Call hierarchy at ${queryPos}:\n\n${formatted.join('\n')}`;
+ }
+ 
+@@ -272,10 +312,14 @@
+   calls: CallHierarchyIncomingCall[],
+   target: CallHierarchyItem,
+   rootPath: string,
++  canRead?: SourceReadCheck,
+ ): string {
+   if (calls.length === 0) return `No incoming calls to ${target.name}`;
+ 
+-  const formatted = calls.map((call, i) => `${i + 1}. ${formatCallItem(call.from, rootPath)}`);
++  const source = sourceReader(canRead);
++  const formatted = calls.map(
++    (call, i) => `${i + 1}. ${formatCallItem(call.from, rootPath, source)}`,
++  );
+   return `Incoming calls to ${target.name} (${calls.length}):\n\n${formatted.join('\n')}`;
+ }
+ 
+@@ -283,10 +327,12 @@
+   calls: CallHierarchyOutgoingCall[],
+   source: CallHierarchyItem,
+   rootPath: string,
++  canRead?: SourceReadCheck,
+ ): string {
+   if (calls.length === 0) return `No outgoing calls from ${source.name}`;
+ 
+-  const formatted = calls.map((call, i) => `${i + 1}. ${formatCallItem(call.to, rootPath)}`);
++  const lines = sourceReader(canRead);
++  const formatted = calls.map((call, i) => `${i + 1}. ${formatCallItem(call.to, rootPath, lines)}`);
+   return `Outgoing calls from ${source.name} (${calls.length}):\n\n${formatted.join('\n')}`;
+ }
+ 
+--- a/extensions/lsp/tools.ts
++++ b/extensions/lsp/tools.ts
+@@ -6,12 +6,13 @@
+  * tool schema/description and runs the program with the live `ServerManager`.
+  */
+ 
+-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
++import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+ import { Effect } from 'effect';
+ import { Type } from 'typebox';
+ import { StringEnum } from '@earendil-works/pi-ai';
+ 
+ import { toNativeError } from './errors';
++import type { SourceReadCheck } from './formatting';
+ import {
+   lspToolProgram,
+   ServerManager,
+@@ -25,6 +26,20 @@
+ 
+ // ── Registration ────────────────────────────────────────────────────────────
+ 
++// Local patch: the host (lsp-access) registers, per session id, a function that says
++// whether a read of an absolute path is allowed; source lines come only from files it
++// allows. No function, or no session id, means no source lines.
++const SOURCE_READ_CHECKS = Symbol.for('dotfiles:lsp-source-read-check');
++
++function sourceReadCheck(ctx: ExtensionContext | undefined): SourceReadCheck | undefined {
++  try {
++    const checks = (globalThis as Record<symbol, unknown>)[SOURCE_READ_CHECKS];
++    return checks instanceof Map ? checks.get(ctx?.sessionManager.getSessionId()) : undefined;
++  } catch {
++    return undefined;
++  }
++}
++
+ export function registerLspTool(pi: ExtensionAPI, mgr: ServerManagerService) {
+   pi.registerTool({
+     name: 'lsp',
+@@ -67,7 +82,7 @@
+       'lsp `incomingCalls` and `outgoingCalls` automatically prepare the call hierarchy — no need to call `prepareCallHierarchy` first.',
+       'lsp `workspaceSymbol` may return empty results while the LSP server is still indexing. If it returns nothing, wait a few seconds and retry.',
+       'lsp `diagnostics` relies on server-pushed notifications which may be slow for some servers. For compiled languages (Rust, Go, C++), prefer running the compiler directly (e.g. `cargo check`, `go build`) for reliable error checking.',
+-      'Use lsp for type info, macro-generated symbols, and cross-module navigation. Use rg for simple text search and file discovery — it is faster and needs no server.',
++      'Use lsp to find the definition, the references, the callers or the type of a known symbol: it resolves the exact symbol, so it skips the comment, string and same-name hits that rg returns. Location results include the source line, so you often need no follow-up read. Use rg for text search, comments, config files and file discovery.',
+       'lsp servers are auto-detected by file extension. Use /lsp to check status.',
+     ],
+     parameters: Type.Object({
+@@ -77,8 +92,8 @@
+       character: Type.Optional(Type.Number({ description: 'Column number (1-indexed)' })),
+       query: Type.Optional(Type.String({ description: 'Search query (for workspaceSymbol)' })),
+     }),
+-    async execute(_toolCallId, params) {
+-      const program = lspToolProgram(params as LspToolParams);
++    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
++      const program = lspToolProgram(params as LspToolParams, sourceReadCheck(ctx));
+       return Effect.runPromise(
+         program.pipe(Effect.provideService(ServerManager, mgr), Effect.mapError(toNativeError)),
+       );
+--- a/extensions/lsp/tools/programs.ts
++++ b/extensions/lsp/tools/programs.ts
+@@ -28,6 +28,7 @@
+   formatLocations,
+   formatOutgoingCalls,
+   formatWorkspaceSymbols,
++  type SourceReadCheck,
+ } from '../formatting';
+ import type { Diagnostic } from '../types';
+ import {
+@@ -137,6 +138,7 @@
+ 
+ export function lspToolProgram(
+   raw: LspToolParams,
++  canRead?: SourceReadCheck,
+ ): Effect.Effect<ToolResult, LspExtensionError, ServerManager> {
+   return Effect.gen(function* () {
+     yield* validate(raw);
+@@ -151,7 +153,7 @@
+     }
+ 
+     if (operation === 'workspaceSymbol') {
+-      return yield* workspaceSymbolProgram(mgr, raw.query!, rootPath);
++      return yield* workspaceSymbolProgram(mgr, raw.query!, rootPath, canRead);
+     }
+ 
+     const capability = CAPABILITY_MAP[operation];
+@@ -173,19 +175,19 @@
+       case 'goToDefinition': {
+         const locs = yield* call(operation, server, () => client.definition(filePath!, pos));
+         return ok(
+-          formatLocations(locs, 'Definition', filePath!, pos.line, pos.character, rootPath),
++          formatLocations(locs, 'Definition', filePath!, pos.line, pos.character, rootPath, canRead),
+         );
+       }
+       case 'findReferences': {
+         const locs = yield* call(operation, server, () => client.references(filePath!, pos));
+         return ok(
+-          formatLocations(locs, 'References', filePath!, pos.line, pos.character, rootPath),
++          formatLocations(locs, 'References', filePath!, pos.line, pos.character, rootPath, canRead),
+         );
+       }
+       case 'goToImplementation': {
+         const locs = yield* call(operation, server, () => client.implementation(filePath!, pos));
+         return ok(
+-          formatLocations(locs, 'Implementation', filePath!, pos.line, pos.character, rootPath),
++          formatLocations(locs, 'Implementation', filePath!, pos.line, pos.character, rootPath, canRead),
+         );
+       }
+       case 'documentSymbol': {
+@@ -196,7 +198,7 @@
+         const items = yield* call(operation, server, () =>
+           client.prepareCallHierarchy(filePath!, pos),
+         );
+-        return ok(formatCallHierarchy(items, filePath!, pos.line, pos.character, rootPath));
++        return ok(formatCallHierarchy(items, filePath!, pos.line, pos.character, rootPath, canRead));
+       }
+       case 'incomingCalls': {
+         const items = yield* call(operation, server, () =>
+@@ -206,7 +208,7 @@
+           return ok(`No call hierarchy item at ${filePath!}:${line}:${character}`);
+         }
+         const calls = yield* call(operation, server, () => client.incomingCalls(items[0]));
+-        return ok(formatIncomingCalls(calls, items[0], rootPath));
++        return ok(formatIncomingCalls(calls, items[0], rootPath, canRead));
+       }
+       case 'outgoingCalls': {
+         const items = yield* call(operation, server, () =>
+@@ -216,7 +218,7 @@
+           return ok(`No call hierarchy item at ${filePath!}:${line}:${character}`);
+         }
+         const calls = yield* call(operation, server, () => client.outgoingCalls(items[0]));
+-        return ok(formatOutgoingCalls(calls, items[0], rootPath));
++        return ok(formatOutgoingCalls(calls, items[0], rootPath, canRead));
+       }
+       case 'codeActions': {
+         const diagsForFile = yield* call(operation, server, () => client.getDiagnostics(filePath!));
+@@ -279,6 +281,7 @@
+   mgr: ServerManagerService,
+   query: string,
+   rootPath: string,
++  canRead?: SourceReadCheck,
+ ): Effect.Effect<ToolResult, LspExtensionError> {
+   return Effect.gen(function* () {
+     const client = mgr.anyClient();
+@@ -288,6 +291,6 @@
+     const symbols = yield* call('workspaceSymbol', serverName(client), () =>
+       client.workspaceSymbol(query),
+     );
+-    return ok(formatWorkspaceSymbols(symbols, query, rootPath));
++    return ok(formatWorkspaceSymbols(symbols, query, rootPath, canRead));
+   });
+ }

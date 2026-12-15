@@ -1,0 +1,59 @@
+--- a/dist/agent.js
++++ b/dist/agent.js
+@@ -2,7 +2,7 @@
+ import { mkdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+ import { join } from "node:path";
+ import * as localSdk from "@earendil-works/pi-coding-agent";
+-import { createAgentSession, createCodingTools, DefaultPackageManager, getAgentDir, ModelRegistry, } from "@earendil-works/pi-coding-agent";
++import { createAgentSession, createCodingTools, createFindTool, createGrepTool, createLsTool, DefaultPackageManager, getAgentDir, ModelRegistry, } from "@earendil-works/pi-coding-agent";
+ import { Check, Convert } from "typebox/value";
+ import { compactAgentHistory } from "./agent-history.js";
+ import { agentUsageEquals, createEmptyAgentUsage, sumAgentUsage } from "./agent-usage.js";
+@@ -483,6 +483,7 @@
+  * additional tool names via WorkflowAgentOptions.excludeTools.
+  */
+ export const DEFAULT_EXCLUDED_SUBAGENT_TOOLS = ["workflow", "workflow_control"];
++const CORE_TOOL_NAMES = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
+ /** Process-global subagent id counter: unique across concurrent workflow runs. */
+ let workflowAgentSeq = 0;
+ /**
+@@ -860,7 +861,17 @@
+         const baseTools = usesBaseDirectory ? this.baseTools : createCodingTools(runCwd);
+         // Apply the agentType tool policy BEFORE adding structured_output, so a
+         // restrictive allowlist never strips the schema tool.
+-        const customTools = applyToolPolicy([...baseTools, ...(options.tools ?? [])], options.toolNames, options.disallowedToolNames);
++        // Local patch (README: Local patches): createCodingTools has no grep, find or ls; an
++        // allowlist that names them gets them, bound to runCwd.
++        const haveToolNames = new Set([...baseTools, ...(options.tools ?? [])].map((tool) => tool.name));
++        const listedCoreTools = [
++            ["grep", createGrepTool],
++            ["find", createFindTool],
++            ["ls", createLsTool],
++        ]
++            .filter(([name]) => options.toolNames?.includes(name) && !haveToolNames.has(name))
++            .map(([, create]) => create(runCwd));
++        const customTools = applyToolPolicy([...baseTools, ...listedCoreTools, ...(options.tools ?? [])], options.toolNames, options.disallowedToolNames);
+         // System tools bypass the allowlist/denylist filter (e.g. shared-store tools).
+         if (options.systemTools?.length) {
+             customTools.push(...options.systemTools);
+@@ -885,6 +896,11 @@
+         const deniedToolNames = new Set(options.disallowedToolNames ?? []);
+         const permitsChildTool = (name) => systemToolNames.has(name) ||
+             (!deniedToolNames.has(name) && (name === "codemode" || !allowedToolNames || allowedToolNames.has(name)));
++        // Local patch: an allowlisted child hides every core tool off the list even without
++        // codemode (pi creates core tools itself); extension tools follow after the loader.
++        if (allowedToolNames && !childCodemode) {
++            excludedTools.push(...CORE_TOOL_NAMES.filter((name) => !permitsChildTool(name)));
++        }
+         if (childCodemode) {
+             const effectiveCustomTools = this.sessionOptions.customTools ?? customTools;
+             if (effectiveCustomTools.some((tool) => tool.name === "codemode")) {
+@@ -1030,7 +1046,7 @@
+                 .getExtensions()
+                 .extensions.flatMap((extension) => [...extension.tools.values()].map(({ definition }) => definition.name)));
+             const resolvedCustomTools = resolveBuiltinWebFallbacks(customTools, extensionToolNames);
+-            if (childCodemode) {
++            if (childCodemode || allowedToolNames) {
+                 for (const extension of resourceLoader.getExtensions().extensions) {
+                     for (const { definition } of extension.tools.values()) {
+                         if (!permitsChildTool(definition.name))

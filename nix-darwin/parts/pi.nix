@@ -71,7 +71,7 @@
         }
         // lib.optionalAttrs webSearch.allowHttpBaseUrls { allowHttpBaseUrls = true; };
 
-      # Spec list of the pi packages; `npm:<name>[@<version>]`.
+      # Spec list of the pi packages; `npm:<name>[@<version>]`, or a path in localSpecs.
       # pi-caffeinate is excluded off-Darwin: its inhibitor is macOS
       # caffeinate, matching the pi-npm package's withCaffeinate filter.
       npmSpecs = [
@@ -80,8 +80,8 @@
         "npm:@narumitw/pi-caffeinate"
       ] ++ [
         "npm:@nicknisi/pi-session-name@0.4.1"
-        "npm:@dreki-gg/pi-lsp"
-        "npm:@quintinshaw/pi-dynamic-workflows"
+        lspVendor
+        workflowsVendor
         "npm:pi-cache-optimizer"
         "npm:pi-rtk-optimizer"
         "npm:pi-subagents"
@@ -92,8 +92,22 @@
       ];
       # Packages dropped from npmSpecs. piInstallPackages only adds, so a switch removes these
       # from settings.json itself (home.activation.piRetiredPackages).
-      retiredSpecs = [ "npm:pi-effort" ];
-      specName = spec: builtins.head (builtins.match "npm:(@?[^@]+)(@.*)?" spec);
+      retiredSpecs = [
+        "npm:pi-effort"
+        "npm:@dreki-gg/pi-lsp"
+        "npm:@quintinshaw/pi-dynamic-workflows"
+      ];
+      # @dreki-gg/pi-lsp is loaded from the patched copy in piNpm (packages/pi-npm/README.md,
+      # Local patches), never from the registry. On the Macs a home.file link at a stable path
+      # points at it, so settings.json does not change with the store path.
+      lspVendor = "${home}/.pi/agent/vendor/pi-lsp";
+      # The same for @quintinshaw/pi-dynamic-workflows: the patched copy gives an agent with a
+      # tools: line exactly those tools.
+      workflowsVendor = "${home}/.pi/agent/vendor/pi-dynamic-workflows";
+      # Specs that are paths: spec -> package name in piNpm.
+      localSpecs.${lspVendor} = "@dreki-gg/pi-lsp";
+      localSpecs.${workflowsVendor} = "@quintinshaw/pi-dynamic-workflows";
+      specName = spec: localSpecs.${spec} or (builtins.head (builtins.match "npm:(@?[^@]+)(@.*)?" spec));
 
       # The packages as one derivation from a lockfile (packages/pi-npm).
       piNpm = pkgs.callPackage ../packages/pi-npm { pi = piPackage; };
@@ -486,8 +500,8 @@
             it), and from the consumer's nixpkgs: nodejs, git, ripgrep,
             ast-grep (checks off, as in packages.nix), rtk, and the LSP servers
             of pi/.pi/agent/lsp-config.json (nixd, bash-language-server,
-            lua-language-server, yaml-language-server, basedpyright, ruff,
-            vtsls).
+            lua-language-server, yaml-language-server, ty, ruff, vtsls), plus
+            basedpyright.
 
             rtk differs from the Macs: the Macs run Homebrew's rtk 1.3.0, and
             nixpkgs has rtk 1.2.1, which this option installs. The consumer
@@ -540,7 +554,7 @@
           # is loaded too; observed behaviour in children:
           # - foreground pi-subagents and workflow children deny "ask" at once, with no prompt and no hang;
           # - background pi-subagents children forward asks to the parent and time out to a deferred denial;
-          # - deny rules hold everywhere.
+          # - deny rules hold everywhere, for the lsp tool too once lsp-access registers its path extractor.
           default = [
             {
               name = "decider";
@@ -558,6 +572,16 @@
               name = "audit";
               path = "${home}/.pi/agent/extensions/audit.ts";
             }
+            # Registers the lsp tool's filePath with the permission system's path gates.
+            {
+              name = "lsp-access";
+              path = "${home}/.pi/agent/extensions/lsp-access.ts";
+            }
+            # Appends a one-line lsp hint to single-identifier grep/rg results where the lsp tool is active.
+            {
+              name = "lsp-nudge";
+              path = "${home}/.pi/agent/extensions/lsp-nudge.ts";
+            }
             {
               name = "pi-rtk-optimizer";
               path = "${npmModules}/pi-rtk-optimizer/index.ts";
@@ -565,6 +589,13 @@
             {
               name = "@gotgenes/pi-permission-system";
               path = "${npmModules}/@gotgenes/pi-permission-system/src/index.ts";
+            }
+            # The patched pi-lsp copy (see lspVendor), never the registry one. Workflow
+            # children match the name against the basename of the settings packages
+            # entry, which is pi-lsp for the vendor link and for the store path.
+            {
+              name = "pi-lsp";
+              path = "${if fromNix then "${npmModules}/@dreki-gg/pi-lsp" else lspVendor}/extensions/lsp";
             }
           ];
           description = "Extensions that subagent and workflow children load.";
@@ -590,6 +621,7 @@
           pkgs.bash-language-server
           pkgs.lua-language-server
           pkgs.yaml-language-server
+          pkgs.ty
           pkgs.basedpyright
           pkgs.ruff
           pkgs.vtsls
@@ -782,6 +814,8 @@
                   "memory.ts"
                   "skills-picker.ts"
                   "guardrails.ts"
+                  "lsp-access.ts"
+                  "lsp-nudge.ts"
                   "tool-shelf.ts"
                   "beads.ts"
                   "knowledge-base.ts"
@@ -828,6 +862,12 @@
         programs.zsh.sessionVariables.BEADS_SKIP_IDENTITY_CHECK = "1";
 
         home.file = {
+          # The patched pi-lsp copy. Its dependencies resolve through vendor/node_modules, since
+          # the loader does not follow the link to the store.
+          ".pi/agent/vendor/pi-lsp" = lib.mkIf (!fromNix) { source = "${piNpm}/node_modules/@dreki-gg/pi-lsp"; };
+          ".pi/agent/vendor/pi-dynamic-workflows" = lib.mkIf (!fromNix) { source = "${piNpm}/node_modules/@quintinshaw/pi-dynamic-workflows"; };
+          ".pi/agent/vendor/node_modules" = lib.mkIf (!fromNix) { source = "${piNpm}/node_modules"; };
+
           # Memory client config, read by memory.ts and knowledge-base.ts. Only
           # the token's env var name or file path goes in, never its value.
           ".config/memory-gateway/client.json" = lib.mkIf cfg.memory.enable {

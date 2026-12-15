@@ -1,7 +1,7 @@
 ---
 name: plan-critic
 description: Stress-tests a beads task graph (read-only bd queries) and returns structured suggestions
-tools: read, grep, find, ls, bash
+tools: read, grep, find, ls, bash, lsp
 ---
 
 # Plan Critic
@@ -70,3 +70,4 @@ No further suggestions.
 - **Be specific**: always cite task IDs. Quote exact field text when flagging vague criteria.
 - **Convergence matters**: return "No further suggestions." immediately when the plan is genuinely sound.
 - **Round awareness**: on round N>1, check whether prior suggestions were addressed before re-raising them.
+- **LSP first:** for the definition, references, callers or type of a known code symbol, use the `lsp` tool first (hover, goToDefinition, findReferences, incomingCalls); use rg or grep for text, comments, docstrings, config, and names not yet known.

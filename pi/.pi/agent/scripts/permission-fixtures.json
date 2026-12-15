@@ -296,6 +296,9 @@
   { "tool": "bash", "input": { "command": "ls \"~/Library/Application Support/Google/Chrome\"" }, "expect": "deny", "note": "directory itself is denied: ~/Library/Application Support/Google/Chrome" },
   { "tool": "bash", "input": { "command": "ls \"~/Library/Application Support/Firefox\"" }, "expect": "deny", "note": "directory itself is denied: ~/Library/Application Support/Firefox" },
   { "tool": "bash", "input": { "command": "ls \"~/Library/Application Support/zen\"" }, "expect": "deny", "note": "directory itself is denied: ~/Library/Application Support/zen" },
+  { "tool": "lsp", "input": { "operation": "hover", "filePath": "src/a.ts", "line": 1, "character": 1 }, "expect": "allow", "note": "the pi-lsp tool is allowed by name, so a coder call is not an ask" },
+  { "tool": "lsp", "input": { "operation": "hover", "filePath": "~/.ssh/config", "line": 1, "character": 1 }, "expect": "allow", "note": "lsp gets the read verdict: path_read allows the ssh config exception that bare path would deny as a write" },
+  { "tool": "lsp", "input": { "operation": "hover", "filePath": "~/.ssh/id_ed25519", "line": 1, "character": 1 }, "expect": "deny", "note": "lsp on a private key is denied like read" },
   { "tool": "ls", "input": { "path": "~/.aws" }, "expect": "deny", "note": "ls tool on the directory" },
   { "tool": "find", "input": { "path": "~/.kube" }, "expect": "deny", "note": "find tool on the directory" },
   { "tool": "grep", "input": { "path": "~/.config/gh" }, "expect": "deny", "note": "grep tool on the directory" },
@@ -543,5 +546,10 @@
   { "tool": "bash", "input": { "command": "nix eval -f ~/.aws/credentials" }, "expect": "deny", "note": "nix eval -f reads its file" },
   { "tool": "bash", "input": { "command": "nix eval --expr 'builtins.readFile ~/.ssh/id_rsa'" }, "expect": "deny", "note": "nix eval --expr can read any file, so the path rules apply" },
   { "tool": "bash", "input": { "command": "bd --json create \"t\" -d \"In pi/.pi/agent/extensions/notification.ts, return when process.env.REX_BLOCK is set.\"" }, "expect": "deny", "note": "KNOWN LIMIT: a global flag before the subcommand withdraws the declaration, so the description is path-checked" },
-  { "tool": "bash", "input": { "command": "bd create \"t\" -p 2 -f.env" }, "expect": "allow", "note": "KNOWN LIMIT: the package does not extract a short option's attached value as a path" }
+  { "tool": "bash", "input": { "command": "bd create \"t\" -p 2 -f.env" }, "expect": "allow", "note": "KNOWN LIMIT: the package does not extract a short option's attached value as a path" },
+  { "tool": "lsp", "input": { "operation": "documentSymbol", "filePath": "~/.config/gh/hosts.yml" }, "expect": "deny", "note": "lsp filePath is path-checked through the lsp-access extractor" },
+  { "tool": "lsp", "input": { "operation": "documentSymbol", "filePath": "~/.kube/x.yaml" }, "expect": "deny", "note": "lsp filePath is path-checked through the lsp-access extractor" },
+  { "tool": "lsp", "input": { "operation": "definition", "filePath": "/nix/store/abc-python3/lib/python3.12/os.py", "line": 1, "character": 1 }, "expect": "allow", "note": "lsp outside cwd is allowed like read: /nix/store" },
+  { "tool": "lsp", "input": { "operation": "hover", "filePath": "~/other-repo/x.py", "line": 1, "character": 1 }, "expect": "allow", "note": "lsp outside cwd is allowed like read: sibling directory" },
+  { "tool": "write", "input": { "path": "~/other-repo/x.py", "content": "x" }, "expect": "ask", "note": "write outside cwd keeps asking; lsp allowance does not widen external_directory_write" }
 ]

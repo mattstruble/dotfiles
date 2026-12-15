@@ -57,12 +57,37 @@ importNpmLock.buildNodeModules {
       npm prune --offline --legacy-peer-deps --ignore-scripts
     '';
 
-    postInstall = lib.concatStrings (
-      lib.mapAttrsToList (name: target: ''
-        mkdir -p "$out/node_modules/$(dirname ${name})"
-        ln -s ${target} "$out/node_modules/${name}"
-      '') sdkLinks
-    );
+    postInstall =
+      ''
+        # Four local patches to @dreki-gg/pi-lsp (README.md: Local patches).
+        # workspace-configuration: the package answers every server request with
+        # null, so for workspace/configuration ty waits for its settings until the
+        # 30 s request timeout; the patch answers with one null per requested item.
+        # no-project-config: the package reads <cwd>/.pi/lsp.json and checks
+        # commands through a shell and npx, which runs repo-controlled commands;
+        # the patch reads only the global config and never starts a shell or npx.
+        # source-lines: location results (definition, references, implementation,
+        # call hierarchy, workspace symbols) append the trimmed source line when the
+        # lsp-access read check for the session allows the file, and the
+        # prompt guidelines name lsp for symbols and rg for text instead of
+        # calling rg faster.
+        # retry-content-modified: ty answers -32801 (ContentModified) while it loads
+        # the project; the patch retries -32801 and -32802 twice (300 ms, 1 s).
+        # --fuzz=0: any context drift on a pin bump fails the build.
+        for p in dreki-pi-lsp-workspace-configuration dreki-pi-lsp-no-project-config dreki-pi-lsp-source-lines dreki-pi-lsp-retry-content-modified; do
+          patch --fuzz=0 -p1 -d "$out/node_modules/@dreki-gg/pi-lsp" < ${./patches}/$p.patch
+        done
+
+        # One local patch to @quintinshaw/pi-dynamic-workflows (README.md: Local
+        # patches): an agent with a tools: allowlist gets exactly those tools.
+        patch --fuzz=0 -p1 -d "$out/node_modules/@quintinshaw/pi-dynamic-workflows" < ${./patches}/dynamic-workflows-allowlist-tools.patch
+      ''
+      + lib.concatStrings (
+        lib.mapAttrsToList (name: target: ''
+          mkdir -p "$out/node_modules/$(dirname ${name})"
+          ln -s ${target} "$out/node_modules/${name}"
+        '') sdkLinks
+      );
 
     passthru = {
       # Name -> version of every package, from the lockfile.

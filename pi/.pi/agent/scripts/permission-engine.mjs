@@ -84,7 +84,13 @@ export async function createEngine(configPath, { cwd = process.cwd(), allowIssue
     resolver, sessionRules, escalator,
     { writeReviewLog() {}, emitDecision() {} },
   );
-  const pipeline = new ToolCallGatePipeline(resolver, session);
+  // The access extractors the dotfiles extensions register at runtime; without them lsp calls look path-less.
+  const { readLikeLspPath } = await jiti.import(join(dirname(fileURLToPath(import.meta.url)), "../extensions/lsp-access.ts"));
+  const { buildAccessIntentForSurface } = await load("src/access-intent/input-normalizer.ts");
+  const check = (surface, value) => inner.resolve(buildAccessIntentForSurface(surface, value, session.getPathNormalizer(), undefined));
+  const lsp = readLikeLspPath(check);
+  const extractors = { resolve: (tool) => (tool === "lsp" ? { extractor: lsp, origin: "local" } : undefined) };
+  const pipeline = new ToolCallGatePipeline(resolver, session, { extractors });
   // The package silently falls back to defaults (ask on everything) when the
   // config is unreadable or invalid; refuse to evaluate rather than report that.
   const issues = [...configStore.getConfigIssues(), ...inner.getPolicyIssues()]

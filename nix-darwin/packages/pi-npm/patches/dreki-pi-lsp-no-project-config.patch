@@ -1,0 +1,229 @@
+diff -ru a/extensions/lsp/config.ts b/extensions/lsp/config.ts
+--- a/extensions/lsp/config.ts
++++ b/extensions/lsp/config.ts
+@@ -2,13 +2,13 @@
+  * LSP server configuration loader.
+  *
+  * Purely config-driven — no built-in servers and no language enabled by
+- * default. Users define every server in their config files:
++ * default. Users define every server in the global config file:
+  *
+- *   ~/.pi/agent/extensions/lsp/config.json  (global defaults)
+- *   .pi/lsp.json                            (project overrides)
++ *   ~/.pi/agent/extensions/lsp/config.json
+  *
+- * Project config merges on top of global. `disabled: true` disables a server.
+- * `lsp: false` disables all LSP functionality.
++ * Local patch: a project config is never read. A repository must not choose
++ * the commands or environment the client runs. `disabled: true` disables a
++ * server. `lsp: false` disables all LSP functionality.
+  *
+  * IO and command resolution are expressed as Effect programs against the
+  * FileSystem / CommandResolver services. The `*Effect` functions are the real
+@@ -33,10 +33,6 @@
+   return join(home, '.pi', 'agent', 'extensions', 'lsp', 'config.json');
+ }
+ 
+-function projectConfigPath(cwd: string): string {
+-  return join(cwd, '.pi', 'lsp.json');
+-}
+-
+ /**
+  * Starter template scaffolded on first run. Every server is `disabled` so the
+  * extension never auto-starts a language server the user did not opt into —
+@@ -71,7 +67,7 @@
+ // ── Effect programs ───────────────────────────────────────────────────────────
+ 
+ /**
+- * Scaffold a starter global config if neither global nor project config exists.
++ * Scaffold a starter global config if none exists.
+  * Succeeds with `true` when a file was created, `false` otherwise.
+  */
+ export function scaffoldGlobalConfigEffect(
+@@ -82,7 +78,6 @@
+     const globalPath = globalConfigPath();
+ 
+     if (yield* fs.fileExists(globalPath)) return false;
+-    if (yield* fs.fileExists(projectConfigPath(cwd))) return false;
+ 
+     yield* fs.writeTextFile(globalPath, STARTER_CONFIG);
+     return true;
+@@ -112,21 +107,13 @@
+     if (!config.command || config.command.length === 0) return null;
+     if (!config.extensions || config.extensions.length === 0) return null;
+ 
+-    let finalCommand = config.command[0];
+-    let finalArgs = config.command.slice(1);
+-
+     const resolver = yield* CommandResolver;
+-    const via = yield* resolver.resolve(finalCommand, cwd);
+-    if (!via) return null;
+-    if (via === 'npx') {
+-      finalArgs = ['--yes', finalCommand, ...finalArgs];
+-      finalCommand = 'npx';
+-    }
++    if (!(yield* resolver.resolve(config.command[0], cwd))) return null;
+ 
+     return {
+       name,
+-      command: finalCommand,
+-      args: finalArgs,
++      command: config.command[0],
++      args: config.command.slice(1),
+       extensions: config.extensions,
+       env: config.env ?? {},
+       initializationOptions: config.initialization ?? {},
+@@ -147,9 +134,8 @@
+     const errors: string[] = [];
+ 
+     const globalConfig = yield* readJsonFileEffect<LspConfigFile>(globalConfigPath());
+-    const projectConfig = yield* readJsonFileEffect<LspConfigFile>(projectConfigPath(cwd));
+ 
+-    if (globalConfig?.lsp === false || projectConfig?.lsp === false) {
++    if (globalConfig?.lsp === false) {
+       return { servers: [], globalDisabled: true, errors };
+     }
+ 
+@@ -157,24 +143,9 @@
+       string,
+       LspServerUserConfig
+     >;
+-    const projectServers = (
+-      typeof projectConfig?.lsp === 'object' ? projectConfig.lsp : {}
+-    ) as Record<string, LspServerUserConfig>;
+-
+-    const allNames = new Set([...Object.keys(globalServers), ...Object.keys(projectServers)]);
+     const servers: ResolvedServerConfig[] = [];
+ 
+-    for (const name of allNames) {
+-      const userConfig: LspServerUserConfig = {
+-        ...globalServers[name],
+-        ...projectServers[name],
+-      };
+-
+-      // Merge env maps properly (project on top of global).
+-      if (globalServers[name]?.env || projectServers[name]?.env) {
+-        userConfig.env = { ...globalServers[name]?.env, ...projectServers[name]?.env };
+-      }
+-
++    for (const [name, userConfig] of Object.entries(globalServers)) {
+       const resolved = yield* resolveServerEffect(name, userConfig, cwd);
+       if (resolved) servers.push(resolved);
+     }
+diff -ru a/extensions/lsp/effects/command.ts b/extensions/lsp/effects/command.ts
+--- a/extensions/lsp/effects/command.ts
++++ b/extensions/lsp/effects/command.ts
+@@ -1,16 +1,16 @@
+ /**
+- * CommandResolver service — decides how a configured LSP server command can be
+- * launched: directly from PATH (`global`), via `npx` as a fallback, or not at
+- * all (`null`).
++ * CommandResolver service — decides whether a configured LSP server command
++ * can be launched directly from PATH (`global`) or not at all (`null`).
++ * Local patch: no shell and no package download is ever run to find out.
+  *
+  * Isolated behind an Effect service so config resolution stays pure and tests
+  * can inject deterministic availability without shelling out.
+  */
+ 
+ import { Context, Effect } from 'effect';
+-import { execSync } from 'node:child_process';
++import { execFileSync } from 'node:child_process';
+ 
+-export type CommandAvailability = 'global' | 'npx' | null;
++export type CommandAvailability = 'global' | null;
+ 
+ export interface CommandResolverService {
+   readonly resolve: (command: string, cwd: string) => Effect.Effect<CommandAvailability>;
+@@ -21,18 +21,12 @@
+   CommandResolverService
+ >() {}
+ 
+-function commandAvailableVia(command: string, cwd: string): CommandAvailability {
++function commandAvailableVia(command: string, _cwd: string): CommandAvailability {
+   try {
+     const whichCmd = process.platform === 'win32' ? 'where' : 'which';
+-    execSync(`${whichCmd} ${command}`, { stdio: 'pipe', timeout: 5_000 });
++    execFileSync(whichCmd, [command], { stdio: 'pipe', timeout: 5_000 });
+     return 'global';
+   } catch {
+-    // not on PATH
+-  }
+-  try {
+-    execSync(`npx --yes ${command} --version`, { stdio: 'pipe', cwd, timeout: 15_000 });
+-    return 'npx';
+-  } catch {
+     return null;
+   }
+ }
+diff -ru a/extensions/lsp/index.ts b/extensions/lsp/index.ts
+--- a/extensions/lsp/index.ts
++++ b/extensions/lsp/index.ts
+@@ -3,8 +3,10 @@
+  *
+  * Language-agnostic code intelligence via LSP.
+  * Auto-detects servers by file extension, configurable via:
+- *   - ~/.pi/agent/extensions/lsp/config.json  (global defaults)
+- *   - .pi/lsp.json                            (project overrides)
++ *   - ~/.pi/agent/extensions/lsp/config.json
++ *
++ * Local patch: a project .pi/lsp.json is ignored on purpose, so a repository
++ * cannot choose the commands the client runs.
+  *
+  * Any LSP server can be added via config.
+  */
+@@ -164,7 +166,7 @@
+         lines.push('  All servers disabled via config.');
+       } else if (cfg.servers.length === 0) {
+         lines.push('  No servers configured.');
+-        lines.push('  Add servers to ~/.pi/agent/extensions/lsp/config.json or .pi/lsp.json');
++        lines.push('  Add servers to ~/.pi/agent/extensions/lsp/config.json');
+       } else {
+         for (const server of cfg.servers) {
+           const client = clients.get(server.name);
+diff -ru a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -31,12 +31,9 @@
+ 
+ ## Configuration
+ 
+-Servers are configured via two config files (project overrides global):
+-
+-| File | Scope |
+-|------|-------|
+-| `~/.pi/agent/extensions/lsp/config.json` | Global defaults |
+-| `.pi/lsp.json` | Project-local overrides |
++Servers are configured in one global file, `~/.pi/agent/extensions/lsp/config.json`.
++A project `.pi/lsp.json` is ignored on purpose (local patch): a repository must
++not choose the commands the client runs.
+ 
+ On first run a starter `config.json` is scaffolded with example servers
+ (TypeScript, Python, Rust, Go) — **all `disabled` by default**. No language
+@@ -46,7 +43,7 @@
+ 
+ ### Example: TypeScript + oxlint
+ 
+-`.pi/lsp.json`:
++`~/.pi/agent/extensions/lsp/config.json`:
+ ```json
+ {
+   "lsp": {
+@@ -62,7 +59,7 @@
+ 
+ ### Adding other servers
+ 
+-`.pi/lsp.json`:
++`~/.pi/agent/extensions/lsp/config.json`:
+ ```json
+ {
+   "lsp": {
+@@ -114,7 +111,7 @@
+ - **Auto-detection**: Servers are matched to files by extension. Multiple servers can handle the same extension.
+ - **Routing**: `diagnostics` aggregates from all matching servers. Other operations use the first server with the required capability.
+ - **Lazy start**: Servers spawn on first tool use, stay alive for the session.
+-- **Config merge**: Project `.pi/lsp.json` overrides global `~/.pi/agent/extensions/lsp/config.json`.
++- **Config**: Only the global `~/.pi/agent/extensions/lsp/config.json` is read; a project `.pi/lsp.json` is ignored.
+ 
+ ## Commands
+ 
