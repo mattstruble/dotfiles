@@ -2,12 +2,32 @@
 // Replaces @narumitw/pi-statusline with a simple, theme-aware one-liner.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, truncateToWidth } from "@earendil-works/pi-tui";
 import { basename } from "node:path";
+
+// An extension status is shown only when it changes the user's next action or
+// reports a problem; everything else (lsp, effort, cache stats, optimizer...) stays hidden.
+//
+// Not shown, by package source:
+//  - pi-mcp-adapter `mcp-auth`: only ever "Authenticating <server>..." while an
+//    OAuth flow runs (failures go to notify), so no value separates problem from normal.
+// Shown: @gotgenes/pi-permission-system (key "pi-permission-system") sets "auto-approve"
+// only while an auto-approval scope is active and clears it otherwise, so a set value
+// means permission prompts are being bypassed.
+const ALWAYS_SHOWN = new Set(["review", "preflight", "pi-permission-system"]);
+// @quintinshaw/pi-dynamic-workflows sets "wf:<run id or name>" while a workflow runs.
+const WORKFLOW_KEY = /^wf:/;
+
+export function shouldShow(key: string, value: string | undefined): boolean {
+  if (!value?.replace(/\x1b\[[0-9;]*m/g, "").trim()) return false;
+  return ALWAYS_SHOWN.has(key) || WORKFLOW_KEY.test(key);
+}
 
 export default function (pi: ExtensionAPI): void {
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.mode !== "tui") return;
+
+    // Loaded lazily so shouldShow is importable by node tests without pi runtime deps.
+    const { visibleWidth, truncateToWidth } = await import("@earendil-works/pi-tui");
 
     ctx.ui.setFooter((tui, theme, footerData) => {
       let requestRender: (() => void) | undefined = () => tui.requestRender();
@@ -76,11 +96,9 @@ export default function (pi: ExtensionAPI): void {
             segments.push(theme.fg(color as any, `ctx ${used}/${window}`));
           }
 
-          // Extension statuses (mcp, cache, etc.) — inline them
+          // Extension statuses on the allowlist — inline them
           for (const [key, value] of statuses) {
-            if (!value?.trim()) continue;
-            // Skip our own key, profile (reserved/unused), and legacy key
-            if (key === "statusline" || key === "pi-statusline" || key === "profile" || key === "ponytail") continue;
+            if (!shouldShow(key, value)) continue;
             const clean = value.replace(/\x1b\[[0-9;]*m/g, "").trim();
             if (clean) {
               segments.push(theme.fg("dim", clean));

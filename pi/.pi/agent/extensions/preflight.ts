@@ -137,7 +137,7 @@ export default function (pi: ExtensionAPI): void {
       cachedResult = null; // Force fresh run on explicit command
       const result = await runChecks();
       cachedResult = { timestamp: Date.now(), ...result };
-      ctx.ui.setStatus("preflight", result.issueCount === 0 ? "✓ clean" : `⚠ ${result.issueCount} issues`);
+      ctx.ui.setStatus("preflight", result.issueCount === 0 ? undefined : `⚠ ${result.issueCount} issues`);
       ctx.ui.notify(result.report, result.issueCount === 0 ? "info" : "warning");
     },
   });
@@ -161,7 +161,7 @@ export default function (pi: ExtensionAPI): void {
         try {
           sessionCtx.ui.setStatus(
             "preflight",
-            result.issueCount === 0 ? "✓ clean" : `⚠ ${result.issueCount} issues`,
+            result.issueCount === 0 ? undefined : `⚠ ${result.issueCount} issues`,
           );
         } catch {
           // best-effort
