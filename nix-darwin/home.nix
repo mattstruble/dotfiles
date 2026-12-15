@@ -294,6 +294,11 @@ in
       "lazygit".source = mkLink "${path}/lazygit/.config/lazygit";
       "nvim".source = mkLink "${path}/nvim/.config/nvim";
 
+      # access-tokens.conf is written by `make nix_access_tokens` from `gh auth token`; `!include` skips it if missing.
+      "nix/nix.conf".text = ''
+        !include access-tokens.conf
+      '';
+
       "python_keyring/keyringrc.cfg".text = ''
         [backend]
         default-keyring=keyring.backends.macOS.Keyring

@@ -10,6 +10,7 @@ XCODE=/Library/Developer/CommandLineTools
 SBAR_LUA=~/.local/share/sketchybar_lua
 TMUX_TPM=~/.config/tmux/plugins/tpm/tpm
 CATPPUCCIN_TMUX=~/.config/tmux/plugins/catppuccin/tmux
+NIX_ACCESS_TOKENS=$(HOME)/.config/nix/access-tokens.conf
 
 HAS_SUBMODULES = $(shell s=$$(git submodule status 2>/dev/null); \
     [ -n "$$s" ] && ! echo "$$s" | grep -q '^-' && echo 1)
@@ -140,8 +141,20 @@ refresh: rebuild
 
 ### UPDATE
 
+# Included by ~/.config/nix/nix.conf (home.nix); keeps flake updates under the authenticated GitHub API limit.
+.PHONY: nix_access_tokens
+nix_access_tokens:
+	@TOKEN=$$(gh auth token 2>/dev/null); \
+	if [ -n "$$TOKEN" ]; then \
+		mkdir -p $(dir $(NIX_ACCESS_TOKENS)) && \
+		(umask 077; echo "access-tokens = github.com=$$TOKEN" > $(NIX_ACCESS_TOKENS).tmp) && \
+		mv $(NIX_ACCESS_TOKENS).tmp $(NIX_ACCESS_TOKENS); \
+	else \
+		echo "gh not logged in; leaving $(NIX_ACCESS_TOKENS) unchanged" >&2; \
+	fi
+
 .PHONY: update_nix
-update_nix: $(NIX-DARWIN)
+update_nix: $(NIX-DARWIN) nix_access_tokens
 	cd nix-darwin && nix flake update --extra-experimental-features nix-command --extra-experimental-features flakes
 
 .PHONY: update
