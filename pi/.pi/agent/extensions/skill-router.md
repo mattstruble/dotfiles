@@ -106,7 +106,7 @@ path, model name and authentication now live in `~/.pi/agent/decider.json` (see
 | `roleTypes` | object: role to array of `design`, `process`, `reference`, `technique` | `{}` (the Nix module sets the table below) | Skill types the router may inject into a child role. A skill with no `type` always passes. Roles absent from the table and the main session keep unrestricted routing. An entry with a non-array value or an unknown type is dropped (that role stays unrestricted) and named in the invalid-fields warning. |
 
 **Role table.** The Nix module's default for `programs.pi-extensions.skill-router.settings` adds `roleTypes` to the checked-in
-file: `correctness-reviewer`, `failure-path-reviewer`, `readability-reviewer`, `security-reviewer`, `ticket-auditor` and
+file: `correctness-reviewer`, `failure-path-reviewer`, `readability-reviewer`, `security-reviewer` and
 `epic-auditor` each allow `["design", "reference", "technique"]`, which denies `process` skills. Every other role
 (`coder`, `plan-critic`, ...) and the main session keep today's routing. A host that sets the option replaces the whole
 value, so it repeats `roleTypes` to keep the table.

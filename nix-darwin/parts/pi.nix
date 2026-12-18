@@ -221,7 +221,7 @@
         skill-router.settings =
           let
             base = jsonSettings ../../pi/.pi/agent/skill-router.json "Contents of ~/.pi/agent/skill-router.json; the default is pi/.pi/agent/skill-router.json plus the roleTypes table below. Set mode to \"off\" to disable the router. roleTypes maps a child role to the skill types the router may inject into it (skills with no type always pass); roles absent from the table and the main session are unrestricted.";
-            # The read-only reviewers and auditors get no `process` skills.
+            # The read-only reviewers and the epic auditor get no `process` skills.
             noProcess = [
               "design"
               "reference"
@@ -966,7 +966,7 @@
             mkLink "${path}/pi/.pi/agent/scripts/session-user-messages.py";
 
           # pi-dynamic-workflows: tiers from the per-host model map; no auto-run on the word "workflow".
-          # One tier per role (coder, reviewers, auditors) plus small/medium/big, so workflow
+          # One tier per role (coder, reviewers, epic auditor) plus small/medium/big, so workflow
           # scripts route each role the same way pi-subagents' agentOverrides do.
           # small/medium/big are left out when the host sets no model for them.
           ".pi/workflows/model-tiers.json".text = builtins.toJSON {
@@ -1000,7 +1000,7 @@
             "${inputs.skills-mattstruble}/orchestrator/references/strong-pass.js";
           ".pi/workflows/saved/orchestrator_audit.json".text = builtins.toJSON {
             name = "orchestrator_audit";
-            description = "Orchestrator: audit an epic's integration branch per ticket and against its plan";
+            description = "Orchestrator: audit an epic's integration branch against its plan and each ticket's acceptance criteria";
             scriptPath = "orchestrator_audit.js";
           };
           ".pi/workflows/saved/orchestrator_audit.js".source =
