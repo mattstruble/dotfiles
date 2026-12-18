@@ -254,7 +254,7 @@ in
               # Tiered review loop (wiki: decisions/2026-11-13-tiered-review-loop),
               # re-tiered 2026-12-12 onto the qwen4 fleet (the qwen4-fleet-deployment
               # plan): the fast tier (small_model, fetcher, fast-reviewer, probe,
-              # constraint-extractor, ticket-auditor, web-search) runs on qwen4-35b
+              # constraint-extractor, web-search) runs on qwen4-35b
               # (IQ3_S, 149 t/s shallow — 1.5x the old 35B), and the coder/deep
               # tiers (coder, deep-reviewer, named reviewers) run on
               # qwen4-35b-512k (Q4_K_XL, 512k ctx — beat flash-next on every gate).
@@ -271,7 +271,6 @@ in
               security-reviewer = "mjolnir/qwen4-35b-512k";
               probe = "mjolnir/qwen4-35b";
               constraint-extractor = "mjolnir/qwen4-35b";
-              ticket-auditor = "mjolnir/qwen4-35b";
               epic-auditor = "mjolnir/swift-qwen3.8-27b";
             };
           };

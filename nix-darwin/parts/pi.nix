@@ -236,7 +236,6 @@
                 "failure-path-reviewer"
                 "readability-reviewer"
                 "security-reviewer"
-                "ticket-auditor"
                 "epic-auditor"
               ] (_: noProcess);
             };
